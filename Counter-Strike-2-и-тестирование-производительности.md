@@ -98,6 +98,70 @@ awk '/^Cpus_allowed_list:/{print FILENAME, $2}' /proc/"$pid"/task/*/status | sor
 повторно при строке `VProfLite started` и затем проверялась раз в 10 секунд. Ни
 в одном из трёх all-core тестов повторное применение не потребовалось.
 
+## Ярлык GNOME «CS2 — все ядра»
+
+Для обычной игры создан отдельный ярлык, который запускает CS2 штатным способом
+через уже установленный Steam, находит нативный процесс `cs2` и поддерживает для
+**каждого его потока** маску `0–23`. Проверка повторяется каждые две секунды,
+поэтому лаунчер исправляет affinity и для новых потоков, и если сама игра снова
+ограничит себя P-cores. Если CS2 уже работает, ярлык не открывает второй
+экземпляр, а подключает контроллер к существующему процессу.
+
+Готовый скрипт: [assets/cs2-all-cores.sh](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/cs2-all-cores.sh).
+Для него нужны `taskset` и `flock` из пакета `util-linux`; `notify-send`
+используется только для необязательных уведомлений.
+
+Установка скрипта:
+
+```bash
+install -Dm755 cs2-all-cores.sh "$HOME/.local/bin/cs2-all-cores"
+```
+
+Затем создать файл `~/.local/share/applications/cs2-all-cores.desktop`. В поле
+`Exec` нужен абсолютный путь: переменная `$HOME` внутри desktop-файла не
+раскрывается.
+
+```ini
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Counter-Strike 2 — All Cores
+Name[ru]=Counter-Strike 2 — все ядра
+Comment=Launch CS2 through Steam and keep all 24 CPU cores available
+Comment[ru]=Запустить CS2 через Steam с доступом ко всем 24 ядрам CPU
+Exec=/home/user/.local/bin/cs2-all-cores
+Icon=steam
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=CS2;Counter-Strike;Steam;All Cores;
+StartupNotify=true
+PrefersNonDefaultGPU=true
+```
+
+После `update-desktop-database ~/.local/share/applications` пункт
+**Counter-Strike 2 — все ядра** появляется в меню GNOME. Запуск именно через
+`steam -applaunch 730`, а не бинарника игры напрямую, сохраняет штатный контекст
+Steam и доступ к сервисам Valve.
+
+Контроллер защищён `flock` от запуска нескольких копий и пишет только события
+подключения и изменения affinity:
+
+```bash
+tail -f ~/.local/state/cs2-all-cores/affinity.log
+```
+
+Проверить фактическую маску во время игры можно отдельно:
+
+```bash
+pid="$(pgrep -n -x cs2)"
+awk '/^Cpus_allowed_list:/{print $2}' /proc/"$pid"/task/*/status | sort -u
+```
+
+На описываемом Core Ultra 9 275HX ожидается единственная строка `0-23`. Для
+процессора с другим числом логических CPU константу `CS2_CPUSET` в начале
+скрипта необходимо изменить; допустимый системный диапазон показывает
+`lscpu -e=CPU,ONLINE`.
+
 ## Полные результаты прогонов
 
 | Режим | № | Avg FPS | P1 | P0.1 | P99 frame, мс | Max frame, мс | GPU avg, % | GPU avg, Вт | CPU avg, Вт |
