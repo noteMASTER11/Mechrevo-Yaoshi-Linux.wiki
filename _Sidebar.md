@@ -6,6 +6,7 @@
 - [[Подготовка системы]]
 - [[Патчи tuxedo-drivers]]
 - [[TUXEDO Control Center]]
+- [[GNOME и раскладка клавиатуры]]
 - [[RGB-клавиатура]]
 - [[Профили CPU и EPP]]
 - [[NVIDIA RTX 5080 и TGP]]

@@ -6,7 +6,7 @@ EPP (`energy_performance_preference`) подсказывает драйверу 
 
 ## Предусловия
 
-- Установлен `tuxedo-control-center-mechrevo 3.0.9-4`.
+- Установлен `tuxedo-control-center-mechrevo 3.0.9-9`.
 - `tccd.service` активен, `uccd.service` не активен.
 - Сначала фиксируется исходное состояние; значения `sysfs` вручную не меняются.
 
