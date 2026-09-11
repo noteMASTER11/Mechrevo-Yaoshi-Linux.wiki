@@ -220,6 +220,71 @@ done
 эти операции shell-скриптом, а затем запускать `ModOrganizer.exe` в одном
 постоянном Wine/Proton-префиксе.
 
+## Рабочий запуск G.A.M.M.A. через MO2 и Wine
+
+После нативной распаковки была проверена следующая схема запуска:
+
+```text
+Linux-ярлык → shell-обёртка → ModOrganizer 2/USVFS
+             → AnomalyLauncher.exe → AnomalyDX11AVX.exe → DXVK → NVIDIA
+```
+
+Для игры создан отдельный 64-битный префикс Wine. Это не даёт библиотекам и
+настройкам MO2 смешиваться с другими играми:
+
+```bash
+export WINE=/opt/wine-cachyos/bin/wine
+export WINESERVER=/opt/wine-cachyos/bin/wineserver
+export WINEPREFIX="$HOME/.local/share/wineprefixes/stalker-gamma"
+export WINEARCH=win64
+export PATH="/opt/wine-cachyos/bin:$PATH"
+
+wineboot -u
+winetricks -q vcrun2022 dxvk2071 openal \
+  d3dcompiler_43 d3dcompiler_47 d3dx9 d3dx11_43
+```
+
+Здесь `DXVK` реализует D3D11/DXGI поверх Vulkan, но не заменяет все старые
+вспомогательные библиотеки Microsoft DirectX. В частности, движок X-Ray
+импортирует функции из `d3dx11_43.dll` напрямую. Поэтому установка только DXVK
+недостаточна.
+
+Практически это проявилось после запуска новой игры: движок упал на BC7 DDS с
+ошибкой `D3DX11GetImageInfoFromMemory` в `dx10Texture.cpp`. Файл текстуры имел
+корректный DDS/DX10-заголовок; причиной оказался встроенный в Wine вариант
+`d3dx11_43`. Установка нативного `d3dx11_43` через Winetricks и override
+`native,builtin` устранила то же падение без изменения текстур или модов.
+
+Shell-обёртка перед каждым запуском воспроизводит полезную часть
+`run_mo2.bat`:
+
+1. переводит абсолютный Linux-путь в путь Wine через стандартный диск `Z:`;
+2. атомарно собирает `ModOrganizer.ini` из `ModOrganizer.base.ini` и заменяет
+   старый путь `F:\\GAMMA` во всех вариантах разделителей;
+3. записывает `path.txt` и `path.ini` с окончаниями строк CRLF;
+4. создаёт `portable.txt`;
+5. удаляет только кэш `AppData/Local/ModOrganizer` внутри выбранного префикса;
+6. запускает `ModOrganizer.exe` из каталога `GAMMA` и сохраняет журнал запуска.
+
+При гибридной графике в окружение ярлыка также передаются:
+
+```bash
+export DXVK_FILTER_DEVICE_NAME=NVIDIA
+export __NV_PRIME_RENDER_OFFLOAD=1
+export __GLX_VENDOR_LIBRARY_NAME=nvidia
+```
+
+Это не средство повышения частоты кадров само по себе: переменные исключают
+случайный выбор встроенного GPU. В проверенном запуске журнал DXVK 2.7.1
+подтвердил выбор NVIDIA GeForce RTX 5080 Laptop GPU и создание 24 потоков
+компиляции шейдеров. Игра прошла инициализацию MO2/USVFS, вошла в основной цикл
+X-Ray и загрузила игровую сцену; трёхминутная ручная проверка прошла без лагов
+и повторного падения. OpenAL инициализировался через `OpenAL Soft` с безопасным
+откатом на устройство по умолчанию.
+
+Оригинальный `run_mo2.bat` при этом лучше сохранить: он остаётся справочным
+описанием действий репака и пригодится при сравнении после обновления сборки.
+
 ## Ограничения метода
 
 - Это распаковка файлов, а не полная эмуляция Inno Setup.
@@ -237,3 +302,5 @@ done
 - [xredor/unarc — порт распаковщика FreeArc](https://github.com/xredor/unarc)
 - [Зеркало исходников FreeArc](https://github.com/mirror/freearc)
 - [Официальный репозиторий Zstandard](https://github.com/facebook/zstd)
+- [DXVK](https://github.com/doitsujin/dxvk)
+- [Winetricks](https://github.com/Winetricks/winetricks)
