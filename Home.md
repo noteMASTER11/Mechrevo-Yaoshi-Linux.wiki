@@ -65,6 +65,9 @@ RTX 5080 Laptop и BIOS N.1.13MRO16.
 - [[Warcraft III 1.31.1 через Wine]] — установка переносимой сборки в
   `$HOME/Games`, ярлык GNOME и подтверждённое переключение игры на русский
   язык через `LANG` и `LC_ALL`.
+- [[RFAD SE 6.2 через Wine]] — быстрый штатный Inno Setup, WebView2-лаунчер,
+  диагностика DirectX/ENB и устранение зависания стартовой сцены заменой
+  Wine Mono на Microsoft .NET Framework 4.8.
 
 ## Сеть и задержка
 
