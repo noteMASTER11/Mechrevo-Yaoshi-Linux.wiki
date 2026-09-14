@@ -4,7 +4,10 @@
 2026 года**. После установки игра сначала падала в DirectX-хелпере, затем
 показывала красно-синее мерцание с ENB, а без ENB зависала на стартовой сцене
 при активации первого квеста. Рабочий результат получен без ENB и с
-**Microsoft .NET Framework 4.8 вместо Wine Mono**.
+**Microsoft .NET Framework 4.8 вместо Wine Mono**. Затем низкая производительность
+в открытом мире была исправлена подключением **DXVK 3.1 вместо WineD3D**:
+пользователь сообщил о ровных **75 FPS вместо 20–23 FPS** при прежнем разрешении
+2560×1600, без ENB и FSR. Системный Wine и рабочий префикс сохранены.
 
 Это описание конкретной сборки и конфигурации, а не гарантия совместимости
 любого ENB, модпака или версии Wine. Пользователь подтвердил прохождение места
@@ -24,7 +27,7 @@
 | Сборка | RFAD SE `6.2`, после обновления установлен патч `29.08` |
 | Лаунчер | `rfad-launcher.exe`, после самообновления `1.1.6` |
 | Менеджер модов | комплектный MO2, профиль `RFAD_SE`, запуск `SKSE` |
-| Графический путь | WineD3D; DXVK в этом опыте не устанавливался |
+| Графический путь | первоначально WineD3D; итоговый рабочий запуск — DXVK 3.1, D3D11 → Vulkan |
 | ENB | убран из активной установки вместе с тремя ENB SKSE-плагинами |
 | .NET | Microsoft .NET Framework 4.8; .NET 6 сохранён отдельно |
 
@@ -342,12 +345,146 @@ gsettings set org.gnome.mutter check-alive-timeout 120000
 
 Возврат прежнего значения: `gsettings set org.gnome.mutter check-alive-timeout 5000`.
 
-## 7. Штатный повторный запуск и полезные журналы
+## 7. Исправление производительности: DXVK вместо WineD3D
+
+После исправления зависания игра была работоспособна, но в открытом мире
+пользователь наблюдал **20–23 FPS**. Лимит Display Tweaks был 75 FPS: это потолок,
+а не объяснение просадки до двадцати кадров.
+
+Поводом для проверки стал [гайд Kraito в Discord](https://discord.com/channels/825185921359413278/1291490176006094850/1524679536329883719)
+и следующие сообщения. Автор использует Proton/Proton-GE и предлагает настройки
+DLL, FPS и FSR. Наш способ запуска через обычный Wine уже работал и **не был
+заменён чужим префиксом или Proton**. Вместо буквального переноса всего гайда
+проверили отдельно графический путь.
+
+### Последовательность и подтверждённый результат
+
+1. Убрали подробную трассировку Wine, оставив системный Wine 11.17 и WineD3D.
+   Включили встроенный OSD SSE Display Tweaks для FPS, времени кадра и VRAM.
+   Пользователь снова сообщил о 20–23 FPS: выключение трассировки само по себе
+   проблему не решило.
+2. Установили только две x64 DLL из официального **DXVK 3.1**: `d3d11.dll`
+   и `dxgi.dll`. Добавили per-EXE overrides для `SkyrimSE.exe`, не заменяя
+   системные DLL префикса и не меняя .NET, моды, разрешение или ограничитель FPS.
+3. Логи подтвердили DXVK 3.1 на RTX 5080 Laptop GPU, поддержку graphics pipeline
+   libraries, создание кеша и использование 24 потоков компилятора.
+4. При первой попытке пользователь сообщил о вылете во время загрузки уровня.
+   Проверка нашла живой процесс, отсутствие свежего crash dump, событие
+   `kPostLoadGame` в логе RFAD и `Window minimized` в Display Tweaks.
+   Поэтому падение процесса **не было подтверждено**; точная причина исчезновения
+   окна не установлена. Для повторения включили трассировку исключений Wine,
+   подробные логи DXVK и запись состояния процесса/GPU.
+5. После повторного запуска пользователь подтвердил: **игра работает хорошо,
+   ровный фреймрейт 75 FPS**. Это достигнутый целевой результат, а не обещание
+   такой производительности на любом ноутбуке или во всех локациях.
+
+Итоговые неизменённые параметры:
+
+```ini
+; MO2/profiles/RFAD_SE/Skyrim.ini и SkyrimCustom.ini
+[Display]
+bLockFrameRate=1
+
+; SSEDisplayTweaks.ini
+[Render]
+Fullscreen = false
+Borderless = true
+Resolution = 2560x1600
+EnableVSync = true
+FramerateLimit = 75
+```
+
+**FSR не использовался, ENB не возвращали, `bLockFrameRate=0` не применяли.**
+После достижения 75 FPS дополнительный эксперимент с этим параметром не
+понадобился. Значения FPS сообщены пользователем; отдельный автоматизированный
+benchmark и длительный тест стабильности не проводились. Успешный повторный
+запуск был с диагностической трассировкой, поэтому это не формальный замер
+накладных расходов каждого компонента.
+
+### Как подключали DXVK, сохраняя рабочий Wine
+
+Перед изменениями RFAD-префикс был остановлен и скопирован с сохранением ссылок
+в `$HOME/.local/state/rfad/performance-experiment-UXWEFq0B/prefix-working`.
+Там же сохранены исходные профильные INI и конфиг Display Tweaks.
+
+Официальный архив: [DXVK 3.1](https://github.com/doitsujin/dxvk/releases/tag/v3.1).
+SHA256 скачанного `dxvk-3.1.tar.gz` совпал с метаданными release asset:
+
+```text
+30f9cc326874be344285582275446968cfa4c069db31ce56df312d6644179154
+```
+
+После распаковки **x64** `d3d11.dll` и `dxgi.dll` скопировали в корень RFAD
+рядом со `SkyrimSE.exe`. В этой установке оба целевых файла перед копированием
+отсутствовали. Если у вас там ENB/ReShade или другие DLL, сначала разберитесь с
+их назначением и сохраните копии — не перезаписывайте их вслепую.
+
+Overrides только для Skyrim:
+
+```bash
+export WINEPREFIX="$HOME/.local/share/wineprefixes/rfad"
+wine reg add 'HKCU\Software\Wine\AppDefaults\SkyrimSE.exe\DllOverrides' \
+  /v d3d11 /t REG_SZ /d native,builtin /f
+wine reg add 'HKCU\Software\Wine\AppDefaults\SkyrimSE.exe\DllOverrides' \
+  /v dxgi /t REG_SZ /d native,builtin /f
+```
+
+Для лаунчера явно оставили встроенные библиотеки, чтобы новые DLL рядом с EXE
+не меняли его графический путь:
+
+```bash
+wine reg add 'HKCU\Software\Wine\AppDefaults\rfad-launcher.exe\DllOverrides' \
+  /v d3d11 /t REG_SZ /d builtin /f
+wine reg add 'HKCU\Software\Wine\AppDefaults\rfad-launcher.exe\DllOverrides' \
+  /v dxgi /t REG_SZ /d builtin /f
+```
+
+Ранее установленные overrides `d3dx11_43` и `d3dcompiler_43`, native .NET
+Framework 4.8, Windows 10 для префикса и Windows 8 только для WebView2 сохранены.
+`d3d11.dll` DXVK — не DLL ENB и не Microsoft D3D11, требующая установки Windows.
+Это альтернативная реализация D3D11 поверх Vulkan для Wine.
+
+Для проверки использовали `DXVK_HUD=devinfo,fps,frametimes,compiler` и
+`DXVK_LOG_PATH` с отдельным каталогом. В логах видны:
+
+```text
+DXVK: v3.1
+Graphics pipeline libraries supported
+DXVK: Using 24 compiler threads
+```
+
+DXVK создаёт свой кеш автоматически. Graphics pipeline libraries позволяют
+компилировать шейдеры при их загрузке игрой, раньше первого draw call, если это
+позволяет поведение игры. **Ручная предкомпиляция через Steam/Fossilize здесь не
+применялась.** ENB компилирует собственные эффекты; удаление ENB не означает,
+что Skyrim потерял обязательный компилятор своих шейдеров. Из этого опыта также
+нельзя выделить точную долю улучшения от кеша и от более эффективного рендерера.
+
+### Что не переносили из гайда
+
+- .NET 6 не подменяет .NET Framework 4.8: в рабочем префиксе сохранены оба.
+- Активный Engine Fixes 7.0 загружается из RFAD_PATCH и использует новую схему
+  ключей (`bMaxStdIO`, `iSaveGameMaxSize`). Старые `MaxStdio`/`SaveGameMaxSize`
+  из гайда и удаление `iSaveGameMaxSize` не применяли.
+- Успех автора с ENB под Proton не отменяет проблемы нашей первоначальной
+  ENB-конфигурации, но и не позволяет объявлять все ENB несовместимыми с Linux.
+- Не возвращали захват курсора или exclusive fullscreen ради ненужного FSR.
+
+### Откат
+
+После закрытия игры убрать **только добавленные DXVK** `d3d11.dll`/`dxgi.dll`
+из корня RFAD в отдельный каталог и восстановить четыре изменённых значения
+overrides из своих исходных копий. В нашей установке этих четырёх значений
+раньше не было, поэтому `stage-B-rollback.reg` удаляет только их. Не удалять
+`d3dx9_42.dll` Engine Fixes, .NET, профиль или моды. Полный рабочий префикс
+сохранён отдельно для дополнительного восстановления.
+
+## 8. Штатный повторный запуск и полезные журналы
 
 ```bash
 cd "$HOME/Games/RFAD"
 WINEPREFIX="$HOME/.local/share/wineprefixes/rfad" \
-  LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 \
+  LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 WINEDEBUG=-all \
   wine ./rfad-launcher.exe
 ```
 
@@ -362,6 +499,8 @@ WINEPREFIX="$HOME/.local/share/wineprefixes/rfad" \
 | Wine Documents → `My Games/Skyrim Special Edition/SKSE/` | `skse64.log`, Display Tweaks, OpenAnimationReplacer и другие плагины |
 | `$HOME/.local/state/rfad/install.log` | результат установки Inno Setup |
 | `$HOME/.local/state/rfad/prerequisites/dotnet48-install.log` | установка Microsoft Framework |
+| `$HOME/.local/state/rfad/performance-experiment-UXWEFq0B/` | исходные INI, резервный префикс, результаты первого теста и логи DXVK |
+| `performance-experiment-UXWEFq0B/stage-B-traced-repro/` | `wine.log`, `SkyrimSE_d3d11.log`, `SkyrimSE_dxgi.log`, `gpu.csv`, `processes.log` повторного диагностического запуска |
 
 Документы Wine могут быть ссылкой на Linux `$HOME/Documents`. Проверяйте
 фактический путь и дату журнала. В `MO2/crashDumps` этой сборки лежали старые
@@ -382,11 +521,16 @@ WINEPREFIX="$HOME/.local/share/wineprefixes/rfad" \
 - Удаление ENB вернуло нормальную картинку.
 - Замена Wine Mono на Microsoft .NET Framework 4.8 позволила пройти зависание
   стартовой сцены при активации первого квеста — подтверждено пользователем.
+- Подключение DXVK 3.1 к тому же Wine-префиксу исправило низкую производительность
+  в открытом мире: пользователь подтвердил ровные 75 FPS вместо 20–23 FPS
+  при 2560×1600, без FSR/ENB и без изменения `bLockFrameRate`.
 - Длительная стабильность, все квесты, ENB под другим раннером и универсальное
   исправление Alt+Tab **не проверены**.
 
 ## Первичные источники
 
+- [DXVK: документация](https://github.com/doitsujin/dxvk) — D3D11/DXGI, HUD, кеш и graphics pipeline libraries.
+- [DXVK 3.1: официальный релиз](https://github.com/doitsujin/dxvk/releases/tag/v3.1) — проверенная версия DLL.
 - [Wine 11.17: спецификация d3dx11_43](https://github.com/wine-mirror/wine/blob/wine-11.17/dlls/d3dx11_43/d3dx11_43.spec) — функция загрузки текстуры объявлена заглушкой.
 - [Wine 11.17: HLSL codegen](https://github.com/wine-mirror/wine/blob/wine-11.17/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c) — источник ошибки flattening conditional blocks.
 - [Wine Mono](https://github.com/wine-mono/wine-mono) — назначение как замены .NET Framework и возможность сосуществования с .NET 5+.
