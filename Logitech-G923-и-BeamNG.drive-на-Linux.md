@@ -162,6 +162,78 @@ logi-launch %command%
 - автоматический тест гидроусилителя и поворота завершился без ошибок;
 - пользователь подтвердил нормальную работу педалей, FFB и устранение вибрации на месте.
 
+### Чёрные прямоугольники вокруг ярких объектов в Vulkan
+
+В нативной Linux-сборке BeamNG 0.39.4 доступен только Vulkan. После перехода
+версии 0.39 на новую систему освещения, HDR и bloom в кадре могут появляться
+чёрные прямоугольники или квадраты с ярким белым ореолом. Такой же симптом
+зарегистрирован другими пользователями на Vulkan; у части из них помогает
+отключение **Dedicated Vehicle Shadows**, но это не универсальное исправление.
+В примечаниях к 0.39.4 общего исправления этой ошибки нет.
+
+Проверенный случай:
+
+- NVIDIA GeForce RTX 5080 Laptop GPU;
+- проприетарный драйвер NVIDIA `615.71.09`;
+- BeamNG `0.39.4.0.20972`, нативная Linux-сборка;
+- Gridmap v2;
+- чёрный прямоугольник находился внутри сильного bloom-ореола.
+
+В журнале одновременно присутствовали ошибки отсутствующих светящихся
+материалов стороннего Lexus IS (`alka_fog_on_intense`,
+`alka_highbeam_on_intense`, `alka_lowbeam_on_intense`). Поэтому артефакт только
+на одном моде сначала нужно проверить на штатном автомобиле. В данном случае
+похожая проблема наблюдалась и на ярких объектах карты, что соответствует
+известному сбою рендера 0.39.
+
+Рабочий обход — полностью отключить эффекты размытия, оставив основную
+постобработку и HDR-проход включёнными. В
+`~/.local/share/BeamNG/BeamNG.drive/current/settings/settings.json` установлены:
+
+```json
+{
+  "PostFXDOFGeneralEnabled": false,
+  "PostFXMotionBlurEnabled": false,
+  "PostFXMotionBlurStrength": 0,
+  "PostFXMotionBlurPlayerVehicle": false
+}
+```
+
+В `settings/postfxsettings.postfx` отключены DOF и скрытый параметр bloom:
+
+```json
+{
+  "DOF": {
+    "Enable": false
+  },
+  "EnablePostFX": true,
+  "HDR1": {
+    "Enable": true,
+    "enableBloom": false
+  }
+}
+```
+
+В 0.39 обычный переключатель Bloom удалён из меню графики, но сам новый
+Bloom-объект остаётся активным. Для текущего запуска он отключён через
+BeamNG MCP как `PostEffectBloomObject`; без MCP тот же переключатель доступен в
+World Editor (`F11`) → **Window** → **Renderer Components** → **Bloom**.
+Изменение общего качества освещения может снова включить объект, поэтому после
+смены графического пресета проверьте этот скрытый переключатель.
+
+После отключения Bloom, Depth of Field и Motion Blur контрольный кадр в той же
+сцене не содержал чёрного прямоугольника. Пользователь подтвердил, что обход
+устранил наблюдавшуюся проблему.
+
+Перед правкой сохраните оба файла:
+
+```bash
+cp ~/.local/share/BeamNG/BeamNG.drive/current/settings/settings.json \
+   ~/.local/share/BeamNG/BeamNG.drive/current/settings/settings.json.bak
+cp ~/.local/share/BeamNG/BeamNG.drive/current/settings/postfxsettings.postfx \
+   ~/.local/share/BeamNG/BeamNG.drive/current/settings/postfxsettings.postfx.bak
+```
+
 Перед экспериментами удобно сохранить рабочий профиль:
 
 ```bash
@@ -184,3 +256,7 @@ pacman -Q oversteer logi-wheel logi-wheel-gui logitech-trueforce-dkms jstest-gtk
 - [jstest-gtk](https://github.com/Grumbel/jstest-gtk)
 - [G HUB](https://www.logitechg.com/en-us/software/ghub)
 - [BeamNG: Steering Wheel Setup и Response Correction Curves](https://documentation.beamng.com/support/hardware/steering_wheel_setup/)
+- [BeamNG 0.39: новая система освещения, HDR и bloom](https://www.beamng.com/game/news/patch/beamng-drive-v0-39/)
+- [BeamNG Forum: Black squares popping in and out](https://www.beamng.com/threads/black-squares-popping-in-and-out.110774/)
+- [BeamNG 0.39.3/0.39.4 Release Notes](https://www.beamng.com/game/news/patch/beamng-drive-v0-39-3/)
+- [BeamNG: Linux Port — Feedback, Known Issues and FAQ](https://www.beamng.com/threads/linux-port-%E2%80%93-feedback-known-issues-and-faq.86422/)
