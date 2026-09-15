@@ -16,6 +16,7 @@
 - [[Garrys Mod и HTML-меню]]
 - [[OCCT и мониторинг мощности]]
 - [[Counter-Strike 2 и тестирование производительности]]
+- [[Logitech G923 и BeamNG.drive на Linux]]
 - [[TruckersMP в нативной ETS2 на Linux]]
 - [[Быстрая распаковка FreeArc-репаков в Linux]]
 - [[Warcraft III 1.31.1 через Wine]]
