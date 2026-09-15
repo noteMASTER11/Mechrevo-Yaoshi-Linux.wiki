@@ -15,6 +15,7 @@
 - [[Garrys Mod и HTML-меню]]
 - [[OCCT и мониторинг мощности]]
 - [[Counter-Strike 2 и тестирование производительности]]
+- [[TruckersMP в нативной ETS2 на Linux]]
 - [[Быстрая распаковка FreeArc-репаков в Linux]]
 - [[Warcraft III 1.31.1 через Wine]]
 - [[RFAD SE 6.2 через Wine]]
