@@ -5,6 +5,8 @@ CachyOS через Proton, проверенный **16 сентября 2026 г�
 без Easy Anti-Cheat и поэтому может подключаться только к EAC-unsecure серверам.
 RustTweaker авторизуется, открывает основной интерфейс и меняет конфигурацию
 установленного Rust после исправления WMI и композиции WebView2.
+Также проверен нативный Rust Dedicated Server для одиночной игры через
+`localhost` без EAC.
 
 Это не обход античита. Локально включить доверенную EAC-сессию для Rust под
 Proton не удалось и не должно подменяться эмуляцией успешной проверки. Доступ к
@@ -267,6 +269,19 @@ install -Dm755 rusttweaker-launch.sh "$HOME/.local/bin/rusttweaker"
 префиксе, затем RustTweaker. Software-rendering аргументы WebView2 оставлены в
 проверенной конфигурации; сами по себе они чёрное окно не исправляют.
 
+Для обычного ежедневного запуска в лаунчере используется `proton runinprefix`,
+а не `proton run`. Это важно не только для скорости запуска: `proton run`
+создаёт для каждой внешней программы служебный процесс `steam.exe`. RustTweaker
+принимает такой процесс за настоящий Windows Steam и при применении некоторых
+настроек вызывает `steam://exit`. В результате нативный Steam открывается,
+пытается остановить Rust и RustTweaker ждёт исчезновения собственного
+`steam.exe` до тайм-аута. `runinprefix` запускает EXE в том же префиксе без
+этого ложного Steam-wrapper.
+
+Установщик RustTweaker по-прежнему можно однократно запускать через
+`proton run`, как показано в разделе 3. `runinprefix` нужен именно для
+установленного приложения и WebView-хелпера.
+
 Файл `$HOME/.local/share/applications/rusttweaker.desktop`:
 
 ```ini
@@ -311,7 +326,280 @@ update-desktop-database "$HOME/.local/share/applications"
 поскольку Linux Steam находится снаружи префикса. В проверенном запуске оно не
 помешало выбору каталога Rust, авторизации и работе конфигураций.
 
-## 9. Безопасность журналов RustTweaker
+## 9. Применение настроек открывает Steam или зависает
+
+Симптомы проверенной ошибки:
+
+- после нажатия кнопки применения неожиданно открывается нативный Steam;
+- Steam сообщает, что Rust ещё работает, хотя игра уже закрыта;
+- RustTweaker зависает примерно на минуту или применение не завершается;
+- в списке процессов видны `steam.exe`, в аргументах которых указаны
+  `RustTweaker.exe` или `rusttweaker_webview_host.exe`.
+
+Причина не в зависшем Rust. Для части изменений RustTweaker сначала вызывает
+собственный `CloseSteam()`. При запуске через `proton run` он обнаруживает
+служебные Wine-процессы `steam.exe`, созданные вокруг самого RustTweaker и
+WebView-хелпера, принимает их за Steam и начинает ждать их завершения.
+
+Исправление уже включено в опубликованный `rusttweaker-launch.sh`: обе команды
+должны заканчиваться так:
+
+```bash
+"$proton" runinprefix "$webview_host" &
+"$proton" runinprefix "$rust_tweaker"
+```
+
+После перезапуска RustTweaker проверьте отсутствие ложных wrapper-процессов:
+
+```bash
+ps -eo comm=,args= | grep -E \
+  'steam\.exe.*(RustTweaker\\RustTweaker\.exe|rusttweaker_webview_host\.exe)'
+```
+
+Нормальный результат — команда ничего не выводит. Настоящий нативный Steam при
+этом продолжает работать как Linux-процесс и доступ к его конфигурации не
+теряется.
+
+## 10. Не нажимаются групповые переключатели быстрых пресетов
+
+У каждого раздела быстрых пресетов есть трёхпозиционный переключатель:
+выключено, смешанное состояние `/` и включено. В RustTweaker 2.2.2 одиночные
+переключатели работали, а нажатие точно по `/` группового переключателя ничего
+не делало. В консоли WebView2 исключения не было.
+
+Причина находится в минифицированном Vue-компоненте `CustomSwitcher`: координата
+клика правильно преобразуется в центральную зону, после чего обработчик
+намеренно игнорирует значение `center`. Поэтому это логическая ошибка
+обработчика, а не падение JavaScript.
+
+Файл расположен здесь:
+
+```text
+C:\Program Files (x86)\RustTweaker\content\assets\CustomSwitcher-*.js
+```
+
+Для проверенной сборки имя файла — `CustomSwitcher-BmzRNDCY.js`. Перед правкой
+полностью закройте RustTweaker и сделайте резервную копию. В обработчике
+`pointerdown` замените:
+
+```javascript
+const p=h(l.clientX);x(p)
+```
+
+на:
+
+```javascript
+const p=h(l.clientX);x(C.value[p]?.value==="center"?C.value.findIndex(_=>_.value==="right"):p)
+```
+
+После этого клик по центральному `/` трактуется как выбор правой позиции и
+включает все настройки группы. Левая и правая зоны продолжают работать как
+раньше. Правка относится к интерфейсу RustTweaker, не к файлам игры или EAC.
+
+Имя бандла и минифицированные имена переменных могут измениться в новой версии
+RustTweaker. Обновление приложения также может перезаписать патч. Поэтому после
+обновления сначала воспроизведите проблему и не применяйте замену вслепую, если
+исходный фрагмент больше не найден.
+
+## 11. Как убедиться, что настройки действительно записаны
+
+RustTweaker сохраняет разные виды параметров в два места:
+
+- игровые console variables — в
+  `$HOME/.local/share/Steam/steamapps/common/Rust/cfg/client.cfg`;
+- параметры запуска — в `LaunchOptions` для App ID `252490` внутри
+  `$HOME/.local/share/Steam/userdata/STEAM_ID/config/localconfig.vdf`.
+
+Поэтому отсутствие конкретной настройки в `LaunchOptions` ещё не означает, что
+применение не сработало: например, параметры уведомлений о подборе предметов
+записываются в `client.cfg`.
+
+Есть отдельная несовместимость с Linux-командой запуска без EAC из раздела 2.
+RustTweaker 2.2.2 разбирает существующие параметры как Windows-аргументы и при
+повторной сборке может превратить начало `bash -c ...` в `-bash -c ...`, а
+также повредить вложенные кавычки. Настройки при этом записываются, но следующий
+запуск Rust через Steam уже может не состояться.
+
+Сначала сравните время изменения файлов с моментом нажатия «Применить»:
+
+```bash
+steam_root="$HOME/.local/share/Steam"
+
+stat "$steam_root/steamapps/common/Rust/cfg/client.cfg"
+stat "$steam_root"/userdata/*/config/localconfig.vdf
+```
+
+Затем проверьте несколько ожидаемых значений, а не только дату файла:
+
+```bash
+cfg="$steam_root/steamapps/common/Rust/cfg/client.cfg"
+grep -E '^(legs\.enablelegs|client\.clampscreenshake|input\.holdtime|global\.consolescale) ' "$cfg"
+
+grep -n -A8 -B2 'LaunchOptions' \
+  "$steam_root"/userdata/*/config/localconfig.vdf
+```
+
+После каждого применения убедитесь, что значение для App ID `252490`
+начинается с `bash`, а не с `-bash`, и сохраняет конструкцию
+`"${@/Rust.exe/RustClient.exe}"`. Если RustTweaker её испортил, откройте
+**Steam → Rust → Свойства → Параметры запуска** и восстановите обёртку из
+раздела 2. Параметры RustTweaker, которые должны передаваться игре при запуске,
+добавляйте после `%command%`, например:
+
+```text
+bash -c 'exec "${@/Rust.exe/RustClient.exe}"' -- %command% -graphics.shadowmode "2"
+```
+
+Пока RustTweaker не научится сохранять shell-команду без изменений, безопасный
+порядок такой: применить твики, проверить оба файла, затем последней операцией
+восстановить параметры запуска через интерфейс Steam.
+
+В проверенном применении RustTweaker после повторного чтения показал
+`25 on / 0 off / 0 custom`; значения из интерфейса присутствовали в
+`client.cfg`, а параметры запуска — в нативном `localconfig.vdf`. Надёжный
+критерий успеха — одновременно новое время изменения, ожидаемые значения и
+правильное состояние после повторного запуска RustTweaker.
+
+Перед ручным редактированием `localconfig.vdf` полностью закройте Steam: он
+может перезаписать файл при завершении. Для обычного применения через
+RustTweaker закрывать нативный Steam после перехода лаунчера на `runinprefix`
+не требуется.
+
+## 12. Нативный локальный сервер для одиночной игры
+
+Rust Dedicated Server имеет официальный Linux depot с App ID `258550`. Он не
+требует Proton и скачивается анонимно через SteamCMD. Согласно
+[официальной инструкции Facepunch](https://wiki.facepunch.com/rust/Creating-a-server),
+для сервера нужно предусмотреть около 15 ГБ свободного места, хотя проверенная
+установка занимала примерно 5,5 ГБ.
+
+### Установка сервера
+
+SteamCMD можно держать внутри каталога обычного Steam, а сервер — в той же
+Steam Library, что и игры:
+
+```bash
+steam_root="$HOME/.local/share/Steam"
+steamcmd_root="$steam_root/steamcmd"
+server_root="$steam_root/steamapps/common/RustDedicated"
+
+install -d "$steamcmd_root"
+curl -fL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz \
+  -o "$steamcmd_root/steamcmd_linux.tar.gz"
+tar -xzf "$steamcmd_root/steamcmd_linux.tar.gz" -C "$steamcmd_root"
+
+"$steamcmd_root/steamcmd.sh" \
+  +force_install_dir "$server_root" \
+  +login anonymous \
+  +app_update 258550 validate \
+  +quit
+```
+
+В проверенной установке SteamCMD загрузил build ID `25230300`, а
+`RustDedicated` оказался нативным 64-битным ELF-файлом. Номер сборки приведён
+только для фиксации результата и будет меняться при обновлениях.
+
+Для последующих обновлений повторите последнюю команду SteamCMD при
+остановленном сервере. Версия сервера должна соответствовать версии клиента.
+
+### Локальная конфигурация
+
+Готовый запускатель:
+[rust-solo-server.sh](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.sh).
+Он создаёт карту `Procedural Map` размером 2000 с seed `260916`, допускает
+одного игрока, хранит мир под identity `solo-local` и привязывает игровой порт
+`28015/UDP` к `127.0.0.1`.
+
+```bash
+curl -fL \
+  https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.sh \
+  -o rust-solo-server.sh
+less rust-solo-server.sh
+install -Dm755 rust-solo-server.sh "$HOME/.local/bin/rust-solo-server"
+```
+
+С августа 2025 года insecure-сервер нужно запускать флагом `-insecure`, а
+удалённая переменная `server.secure` больше не работает. Это подтверждено в
+официальных заметках
+[Harder Core](https://rust.facepunch.com/news/harder-core) и
+[Maintenance](https://rust.facepunch.com/news/maintenance). Такой режим нужен,
+чтобы клиент `RustClient.exe`, запущенный без EAC, мог подключиться. Это
+настройка собственного сервера, а не подмена проверки античита.
+
+Текущая сборка несколько раз пишет `Command 'insecure' not found`, как и для
+служебных Unity-флагов `batchmode`, `nographics` и `logfile`: общий обработчик
+пытается повторно интерпретировать все аргументы как console variables.
+Отдельный код открытия сетевого соединения проверяет `-insecure` как startup
+switch и отключает secure-режим. Поэтому само по себе это сообщение не означает,
+что флаг проигнорирован.
+
+Rust+ для локального сервера не нужен. Его порт отключается отдельным
+`server.cfg`:
+[rust-solo-server.cfg](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.cfg).
+
+```bash
+server_root="$HOME/.local/share/Steam/steamapps/common/RustDedicated"
+install -Dm644 rust-solo-server.cfg \
+  "$server_root/server/solo-local/cfg/server.cfg"
+```
+
+Не передавайте `+app.port -1` в командной строке: парсер Rust теряет знак и
+превращает значение в положительное `1`. Из `server.cfg` отрицательное значение
+читается правильно. RCON в этой конфигурации также не задаётся и остаётся
+выключенным.
+
+Steam query socket `28016/UDP` в Linux-сборке открывается Steamworks на всех
+интерфейсах, даже когда игровой `server.ip` равен `127.0.0.1`. Это не игровой
+порт: подключение игроков принимает только loopback-сокет `28015/UDP`. Не
+настраивайте port forwarding для `28015` и `28016`; если требуется скрыть даже
+query-ответы от локальной сети, дополнительно закройте `28016/UDP` в firewall.
+
+### Запуск через systemd пользователя
+
+Готовый unit:
+[rust-solo.service](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo.service).
+Он не включается автоматически при входе в систему.
+
+```bash
+install -Dm644 rust-solo.service \
+  "$HOME/.config/systemd/user/rust-solo.service"
+systemctl --user daemon-reload
+systemctl --user start rust-solo.service
+```
+
+Первый запуск генерирует карту и может занять несколько минут. Готовность:
+
+```bash
+log="$HOME/.local/share/Steam/steamapps/common/RustDedicated/server/solo-local/server.log"
+grep -F 'Server startup complete' "$log"
+ss -lunp | grep ':28015'
+```
+
+Второй вывод должен показывать `127.0.0.1:28015`, а не `0.0.0.0:28015`.
+Состояние и остановка:
+
+```bash
+systemctl --user status rust-solo.service
+systemctl --user stop rust-solo.service
+```
+
+Мир, базы и базы данных игроков находятся в:
+
+```text
+$HOME/.local/share/Steam/steamapps/common/RustDedicated/server/solo-local
+```
+
+Для подключения запустите Rust через `RustClient.exe`, откройте консоль `F1` и
+введите:
+
+```text
+connect 127.0.0.1:28015
+```
+
+Сервер не появится в обычном списке EAC-secure серверов. Это ожидаемо для
+`-insecure`; подключение выполняется напрямую.
+
+## 13. Безопасность журналов RustTweaker
 
 **Не публикуйте каталог `logs/` RustTweaker.** В версии 2.2.2 журнал записывает
 строки в шестнадцатеричном представлении, но это кодирование, а не шифрование.

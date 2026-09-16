@@ -1,0 +1,16 @@
+[Unit]
+Description=Rust solo localhost server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/rust-solo-server
+WorkingDirectory=%h/.local/share/Steam/steamapps/common/RustDedicated
+KillSignal=SIGINT
+TimeoutStopSec=120
+LimitNOFILE=100000
+Restart=no
+
+[Install]
+WantedBy=default.target

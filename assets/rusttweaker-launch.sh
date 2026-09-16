@@ -13,7 +13,7 @@ env \
   STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root" \
   SteamAppId=252490 \
   SteamGameId=252490 \
-  "$proton" run "$webview_host" &
+  "$proton" runinprefix "$webview_host" &
 webview_host_pid=$!
 
 cleanup() {
@@ -28,4 +28,4 @@ env \
   STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root" \
   SteamAppId=252490 \
   SteamGameId=252490 \
-  "$proton" run "$rust_tweaker"
+  "$proton" runinprefix "$rust_tweaker"
