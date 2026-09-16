@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Send one command to the localhost-only Rust WebSocket RCON endpoint."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+import urllib.parse
+
+
+HOST = "127.0.0.1"
+PORT = 28017
+SECRET_FILE = os.path.expanduser("~/.config/rust-solo/rcon-password")
+
+
+def recv_exact(sock, length):
+    chunks = []
+    remaining = length
+    while remaining:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise ConnectionError("RCON connection closed unexpectedly")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def recv_frame(sock):
+    first, second = recv_exact(sock, 2)
+    opcode = first & 0x0F
+    masked = bool(second & 0x80)
+    length = second & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", recv_exact(sock, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", recv_exact(sock, 8))[0]
+    mask = recv_exact(sock, 4) if masked else None
+    payload = recv_exact(sock, length)
+    if mask:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return opcode, payload
+
+
+def send_frame(sock, payload, opcode=0x1):
+    mask = os.urandom(4)
+    masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    length = len(payload)
+    if length < 126:
+        header = bytes((0x80 | opcode, 0x80 | length))
+    elif length <= 0xFFFF:
+        header = bytes((0x80 | opcode, 0x80 | 126)) + struct.pack("!H", length)
+    else:
+        header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", length)
+    sock.sendall(header + mask + masked)
+
+
+def connect(password):
+    sock = socket.create_connection((HOST, PORT), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    path = "/" + urllib.parse.quote(password, safe="")
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {HOST}:{PORT}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    sock.sendall(request.encode("ascii"))
+    response = b""
+    while b"\r\n\r\n" not in response:
+        response += sock.recv(4096)
+        if len(response) > 65536:
+            raise ConnectionError("Oversized RCON handshake")
+    status = response.split(b"\r\n", 1)[0]
+    expected = base64.b64encode(
+        hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+    )
+    if b" 101 " not in status or expected.lower() not in response.lower():
+        raise ConnectionError(f"RCON WebSocket handshake failed: {status.decode(errors='replace')}")
+    return sock
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", nargs="+", help="Rust/Carbon server console command")
+    args = parser.parse_args()
+    command = " ".join(args.command)
+
+    with open(SECRET_FILE, encoding="utf-8") as handle:
+        password = handle.read().strip()
+
+    identifier = int.from_bytes(os.urandom(4), "big") & 0x7FFFFFFF
+    request = json.dumps({"Identifier": identifier, "Message": command, "Name": "Codex"}).encode("utf-8")
+
+    sock = connect(password)
+    try:
+        send_frame(sock, request)
+        got_response = False
+        while True:
+            try:
+                opcode, payload = recv_frame(sock)
+            except socket.timeout:
+                break
+            if opcode == 0x9:
+                send_frame(sock, payload, opcode=0xA)
+                continue
+            if opcode == 0x8:
+                break
+            if opcode != 0x1:
+                continue
+            message = json.loads(payload.decode("utf-8"))
+            if message.get("Identifier") != identifier:
+                continue
+            print(message.get("Message", ""))
+            got_response = True
+            sock.settimeout(0.25)
+        if not got_response:
+            raise TimeoutError("No matching response from Rust RCON")
+    finally:
+        sock.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"rust-rcon: {error}", file=sys.stderr)
+        sys.exit(1)

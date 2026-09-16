@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+log_file="${RUST_SERVER_LOG_FILE:-$HOME/.local/share/Steam/steamapps/common/RustDedicated/server/solo-local/server.log}"
+lock_file="${RUST_SERVER_LOG_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/rust-server-log-$UID.lock}"
+
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  printf '%s\n' 'Rust server event window is already open.'
+  exit 0
+fi
+
+printf 'Rust server events: %s\n' "$log_file"
+printf '%s\n\n' 'Close this window to stop viewing; the server will keep running.'
+
+exec tail -n 150 -F -- "$log_file"

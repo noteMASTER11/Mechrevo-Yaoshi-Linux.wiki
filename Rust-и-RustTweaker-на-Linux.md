@@ -6,7 +6,7 @@ CachyOS через Proton, проверенный **16 сентября 2026 г�
 RustTweaker авторизуется, открывает основной интерфейс и меняет конфигурацию
 установленного Rust после исправления WMI и композиции WebView2.
 Также проверен нативный Rust Dedicated Server для одиночной игры через
-`localhost` и приватной игры вдвоём через Tailscale без EAC.
+`localhost` и приватной игры вдвоём через прямой WireGuard-туннель без EAC.
 
 Это не обход античита. Локально включить доверенную EAC-сессию для Rust под
 Proton не удалось и не должно подменяться эмуляцией успешной проверки. Доступ к
@@ -465,6 +465,58 @@ bash -c 'exec "${@/Rust.exe/RustClient.exe}"' -- %command% -graphics.shadowmode 
 RustTweaker закрывать нативный Steam после перехода лаунчера на `runinprefix`
 не требуется.
 
+### Передача готового `client.cfg` на Windows
+
+Применённые RustTweaker значения можно передать другому игроку без установки
+самого Tweaker. Исходный файл на Linux:
+
+```text
+$HOME/.local/share/Steam/steamapps/common/Rust/cfg/client.cfg
+```
+
+На Windows нужно полностью закрыть Rust и RustTweaker, открыть в Steam
+**Rust → Управление → Просмотреть локальные файлы**, перейти в `cfg`, сохранить
+старый файл как `client.cfg.backup` и положить полученную копию сюда:
+
+```text
+<Steam Library>\steamapps\common\Rust\cfg\client.cfg
+```
+
+Для стандартной библиотеки это обычно:
+
+```text
+C:\Program Files (x86)\Steam\steamapps\common\Rust\cfg\client.cfg
+```
+
+Файл не содержит пароль Steam, но переносит все сохранённые клиентские
+параметры: графику, звук, интерфейс, чувствительность и прочие console
+variables. До отправки полезно вычислить `sha256sum client.cfg`, а после
+копирования — проверить ту же сумму на Windows через
+`Get-FileHash .\client.cfg -Algorithm SHA256`. Настройки, зависящие от другого
+GPU, разрешения или частоты монитора, получатель при необходимости меняет уже
+в игре. Нажатие «Применить» в RustTweaker снова перезапишет файл.
+
+### Админские бинды в `keys.cfg`
+
+Клавиатурные привязки находятся отдельно:
+
+```text
+$HOME/.local/share/Steam/steamapps/common/Rust/cfg/keys.cfg
+```
+
+Для владельца локального сервера проверены такие строки:
+
+```text
+bind z noclip
+bind x ~meta.exec "global.god 1";meta.exec "global.god 0"
+```
+
+`Z` переключает полёт, а `X` циклически включает и выключает неуязвимость.
+Обе команды требуют админских прав на сервере. Перед заменой сохраните
+`keys.cfg`, поскольку стандартно `Z` меняет хотбар, а `X` пересаживает игрока.
+Если файл редактировался при уже запущенном клиенте, перезапустите Rust: текущая
+сессия могла загрузить старые бинды или перезаписать файл при завершении.
+
 ## 12. Нативный приватный сервер для одного-двух игроков
 
 Rust Dedicated Server имеет официальный Linux depot с App ID `258550`. Он не
@@ -507,9 +559,10 @@ tar -xzf "$steamcmd_root/steamcmd_linux.tar.gz" -C "$steamcmd_root"
 Готовый запускатель:
 [rust-solo-server.sh](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.sh).
 Он создаёт карту `Procedural Map` размером 2600 с seed `260916`, допускает
-двух игроков и хранит мир под identity `solo-local`. Если Tailscale подключён,
-скрипт автоматически привязывает игровой порт `28015/UDP` к его адресу
-`100.x.x.x`; без Tailscale безопасно откатывается на `127.0.0.1`.
+двух игроков и хранит мир под identity `solo-local`. Игровой порт `28015/UDP`
+привязан к `0.0.0.0`: один и тот же процесс принимает подключения через
+`127.0.0.1`, локальную сеть и WireGuard `10.66.66.1`. RCON при этом остаётся
+только на `127.0.0.1`.
 
 ```bash
 curl -fL \
@@ -555,37 +608,182 @@ Steam query socket `28016/UDP` в Linux-сборке открывается Stea
 forwarding для `28015` и `28016`; если требуется скрыть даже query-ответы от
 локальной сети, дополнительно закройте `28016/UDP` в firewall.
 
-### Tailscale без проброса портов
+### Прямой WireGuard без реле
 
-Radmin VPN официально поддерживает только Windows. Для Linux и Windows удобно
-использовать Tailscale: он самостоятельно проходит NAT, а при невозможности
-прямого соединения использует реле. Проброс портов на роутере не требуется.
+Radmin VPN официально поддерживает только Windows. Tailscale кроссплатформенный
+и обычно строит прямой канал, но при неудачном NAT traversal переключается на
+DERP-реле. В проверенном соединении через реле задержка составляла
+`120–140 ms`, поэтому для игры рядом был настроен обычный WireGuard без
+стороннего data plane:
+
+```text
+Linux / Rust server: 10.66.66.1/24, UDP 51820
+Windows / friend:    10.66.66.2/24
+Rust game port:      10.66.66.1:28015/UDP
+RCON:                127.0.0.1:28017/TCP
+```
+
+Такой вариант требует, чтобы хотя бы со стороны Linux можно было принять
+входящий UDP. В проверенной сети роутер поддерживал UPnP: внешний
+`51820/UDP` был направлен на текущий LAN-адрес Linux и тот же порт. При CGNAT,
+без UPnP/PCP и без ручного port forwarding полностью прямой WireGuard может не
+установиться — тогда нужен доступный пир с публичным UDP либо реле.
 
 На CachyOS/Arch Linux:
 
 ```bash
-sudo pacman -S --needed tailscale
-sudo systemctl enable --now tailscaled.service
-sudo tailscale set --operator="$USER"
-tailscale up --accept-dns=false
-tailscale ip -4
+sudo pacman -S --needed wireguard-tools miniupnpc
+
+install -d -m 700 "$HOME/.config/wireguard-rust"
+umask 077
+wg genkey | tee "$HOME/.config/wireguard-rust/server-private.key" \
+  | wg pubkey > "$HOME/.config/wireguard-rust/server-public.key"
+wg genkey | tee "$HOME/.config/wireguard-rust/friend-private.key" \
+  | wg pubkey > "$HOME/.config/wireguard-rust/friend-public.key"
 ```
 
-Последняя команда выводит адрес сервера вида `100.x.x.x`. Флаг
-`--accept-dns=false` оставляет системный DNS без изменений; предупреждение о
-связке NetworkManager и `systemd-resolved` в таком режиме не мешает подключению
-по IP.
+Закрытый ключ нельзя печатать в журнал, публиковать в wiki или отправлять кому-то
+кроме владельца соответствующего пира. Серверный профиль:
 
-Друг устанавливает Tailscale на Windows, принимает приглашение в тот же tailnet
-и проверяет доступность командой `tailscale ping 100.x.x.x`. `tailscale status`
-показывает `direct`, если удалось прямое соединение, либо `relay`, если трафик
-идёт через реле. Оба режима работают, но у реле выше задержка.
+```ini
+[Interface]
+PrivateKey = <SERVER_PRIVATE_KEY>
+Address = 10.66.66.1/24
+ListenPort = 51820
 
-После авторизации перезапустите сервер, чтобы запускатель подхватил Tailscale-IP:
+[Peer]
+PublicKey = <FRIEND_PUBLIC_KEY>
+AllowedIPs = 10.66.66.2/32
+```
+
+Его можно импортировать в NetworkManager и включить автоподключение:
 
 ```bash
-systemctl --user restart rust-solo.service
+nmcli connection import type wireguard file server-import.conf
+nmcli connection modify server-import \
+  connection.id 'Rust Direct' \
+  connection.interface-name wg-rust \
+  connection.autoconnect yes
+nmcli connection up 'Rust Direct'
+shred -u server-import.conf
 ```
+
+Импортируемый профиль WireGuard for Windows:
+
+```ini
+[Interface]
+PrivateKey = <FRIEND_PRIVATE_KEY>
+Address = 10.66.66.2/24
+
+[Peer]
+PublicKey = <SERVER_PUBLIC_KEY>
+AllowedIPs = 10.66.66.1/32
+Endpoint = <PUBLIC_IPV4_LINUX>:51820
+PersistentKeepalive = 25
+```
+
+`AllowedIPs` намеренно узкие: через туннель идёт только связь двух адресов, а не
+весь интернет друга. `PersistentKeepalive = 25` поддерживает NAT-состояние на
+Windows-стороне. При смене публичного адреса Linux достаточно обновить только
+`Endpoint`. После успешной передачи профиля удалите лишнюю локальную копию
+закрытого ключа друга.
+
+UPnP-проброс создаётся на текущий LAN-адрес Linux:
+
+```bash
+lan_ip="$(ip route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p' | head -n1)"
+upnpc -e 'Rust Direct WireGuard' -a "$lan_ip" 51820 51820 UDP 0
+upnpc -l | grep 51820
+```
+
+На некоторых роутерах multicast-discovery не находит IGD, хотя UPnP работает.
+Тогда URL устройства из диагностического вывода передаётся явно через
+`upnpc -u 'http://АДРЕС_IGD' ...`. Перед автоматизацией убедитесь, что порт
+`51820/UDP` не занят чужим пробросом. Проверенный вариант обновлял запись
+systemd user timer раз в 10 минут и отказывался заменять конфликтующую запись.
+
+При активном UFW нужны только WireGuard снаружи и игровой порт от известного
+пира; RCON наружу не открывается:
+
+```bash
+sudo ufw allow in on wlan0 proto udp to any port 51820
+sudo ufw allow in on wg-rust from 10.66.66.2 to 10.66.66.1 port 28015 proto udp
+```
+
+После handshake друг открывает консоль Rust клавишей `F1`:
+
+```text
+client.connect 10.66.66.1:28015
+```
+
+Tailscale следует отключать или удалять только после двух проверок: у WireGuard
+есть свежий handshake, а друг действительно дошёл до загрузки мира Rust через
+`10.66.66.1`. До этого он остаётся безопасным резервным каналом.
+
+#### Диагностика WireGuard и одностороннего ping
+
+На Linux:
+
+```bash
+ip -brief address show wg-rust
+ip route get 10.66.66.2
+sudo wg show wg-rust
+ss -lun | grep ':51820 '
+ping -O -I wg-rust 10.66.66.2
+```
+
+`ping` печатает строку только после ответа. Сообщение `no answer yet`, а после
+остановки `packets transmitted, 0 received` означает, что запросы отправлены,
+но Windows не вернула Echo Reply. Ключ `-I wg-rust` выбирает интерфейс и адрес
+источника; он не обходит firewall удалённой ОС.
+
+В проверке друг успешно пинговал `10.66.66.1`, тогда как Linux не получал ответ
+от `10.66.66.2`. Это не неисправность терминала и не доказательство
+одностороннего WireGuard: ответы Linux на инициированный Windows ping уже
+проходят в обратную сторону. Наблюдение согласуется с отдельной фильтрацией
+входящего ICMP на Windows. Первоначальное правило с `-InterfaceAlias` результата
+не дало; для исключения несовпадения имени интерфейса следующий диагностический
+вариант убирает только это ограничение, сохраняя разрешение строго для
+VPN-адреса Linux:
+
+```powershell
+Remove-NetFirewallRule -DisplayName "WireGuard ping from Rust host" `
+  -ErrorAction SilentlyContinue
+
+New-NetFirewallRule `
+  -DisplayName "WireGuard ICMP from 10.66.66.1" `
+  -Direction Inbound `
+  -Action Allow `
+  -Protocol ICMPv4 `
+  -IcmpType 8 `
+  -RemoteAddress 10.66.66.1 `
+  -Profile Any
+```
+
+Пока Windows не отвечает на запросы Linux, задержку можно измерить с Windows —
+это тот же путь туда и обратно:
+
+```powershell
+ping -n 20 10.66.66.1
+```
+
+Для просмотра пакетов на Linux:
+
+```bash
+sudo tcpdump -ni wg-rust icmp
+```
+
+Отсутствие входящего ICMP Echo Reply само по себе не блокирует Rust. Друг
+инициирует UDP-сеанс к `10.66.66.1:28015`, а stateful firewall Windows обычно
+пропускает ответы сервера как часть этого исходящего обмена. Игровой путь
+проверяется отдельно:
+
+```bash
+ss -lunp | grep ':28015 '
+```
+
+Сервер должен слушать `0.0.0.0:28015`, а не только `127.0.0.1`. Реальный
+игровой ping после подключения виден уже в клиенте Rust.
 
 ### Запуск через systemd пользователя
 
@@ -608,9 +806,9 @@ grep -F 'Server startup complete' "$log"
 ss -lunp | grep ':28015'
 ```
 
-Второй вывод должен показывать Tailscale-IP `100.x.x.x:28015`; без активного
-Tailscale будет показан резервный `127.0.0.1:28015`. Адрес `0.0.0.0:28015`
-использоваться не должен.
+Второй вывод должен показывать `0.0.0.0:28015`: это позволяет принимать и
+локальные подключения, и трафик с `wg-rust`. RCON отдельно проверяется командой
+`ss -ltnp | grep ':28017 '` и должен оставаться на `127.0.0.1:28017`.
 Состояние и остановка:
 
 ```bash
@@ -625,10 +823,10 @@ $HOME/.local/share/Steam/steamapps/common/RustDedicated/server/solo-local
 ```
 
 Для подключения запустите Rust через `RustClient.exe`, откройте консоль `F1` и
-введите адрес из `tailscale ip -4`:
+введите адрес WireGuard-сервера:
 
 ```text
-connect 100.x.x.x:28015
+connect 10.66.66.1:28015
 ```
 
 Сервер не появится в обычном списке EAC-secure серверов. Это ожидаемо для
@@ -817,9 +1015,19 @@ openssl rand -hex 24 > "$HOME/.config/rust-solo/rcon-password"
 ss -ltnp '( sport = :28017 )'
 ```
 
-Допустим только адрес `127.0.0.1:28017`, не `0.0.0.0` и не Tailscale-IP.
-Локальный клиент `~/.local/bin/rust-rcon` позволяет управлять сервером без
-перезапуска:
+Допустим только адрес `127.0.0.1:28017`, не `0.0.0.0`, LAN или WireGuard-IP.
+Готовый клиент:
+[rust-rcon](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-rcon).
+Он реализует стандартный WebSocket RCON без внешних Python-библиотек:
+
+```bash
+curl -fL \
+  https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-rcon \
+  -o rust-rcon
+install -Dm755 rust-rcon "$HOME/.local/bin/rust-rcon"
+```
+
+После этого сервером можно управлять без перезапуска:
 
 ```bash
 rust-rcon status
@@ -828,15 +1036,42 @@ rust-rcon c.reload RandomRaids
 rust-rcon rb.config list
 ```
 
-Проверенный клиент использует стандартный WebSocket RCON-протокол Rust и не
-требует внешней Python-библиотеки. Через тот же канал можно позже вызвать
-`rbevent`, перезагрузить профиль или выполнить другие серверные команды.
+Через тот же канал можно вызвать `rbevent`, перезагрузить профиль или выполнить
+другие серверные команды. Пароль не передаётся в аргументах процесса и не
+попадает в shell history: клиент читает защищённый файл сам.
 
 Ярлык `~/Desktop/Rust Server Console.desktop` запускает
 `~/.local/bin/rust-server-console`: команда `systemctl --user restart` стартует
 остановленный сервер или перезапускает работающий, скрипт ждёт готовности RCON и
 оставляет интерактивный prompt. `exit` закрывает терминал, не останавливая
 сервер; локальные команды `:status`, `:restart` и `:stop` управляют службой.
+
+Проверенная версия ярлыка одновременно открывает второе окно Ptyxis с последними
+150 строками `server.log` и продолжает следить за файлом через `tail -F`. В нём
+видны загрузка Carbon, компиляция плагинов, подключения, события и ошибки, пока
+первое окно остаётся интерактивной RCON-консолью. `flock` не позволяет случайно
+открыть несколько одинаковых log-viewer окон.
+
+Готовые скрипты:
+
+- [rust-server-console](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-console);
+- [rust-server-log](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-log).
+
+Установка:
+
+```bash
+for name in rust-server-console rust-server-log; do
+  curl -fL \
+    "https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/$name" \
+    -o "$name"
+  install -Dm755 "$name" "$HOME/.local/bin/$name"
+done
+```
+
+Закрытие окна событий или RCON не останавливает сервер. Ярлык намеренно делает
+restart при каждом запуске: это удобно после обновления плагинов и однозначно
+подхватывает новые конфиги. Если нужен только RCON без рестарта, запускайте
+`rust-rcon <команда>` напрямую.
 
 Чтобы каталог сервера был рядом с другими закладками GNOME Files, добавьте
 строку сразу после нужной записи в `~/.config/gtk-3.0/bookmarks`:
@@ -905,9 +1140,13 @@ find "$logs" -type f -name '*.log' -exec chmod 600 {} +
 - [Facepunch: The Lumberjack — EAC and Proton](https://rust.facepunch.com/news/the-lumberjack);
 - [Facepunch Support: Launching Rust with EAC disabled](https://support.facepunchstudios.com/hc/en-us/articles/15041503601437-Launching-Rust-with-EAC-disabled-RustClient-exe);
 - [Facepunch Wiki: Creating a server](https://wiki.facepunch.com/rust/Creating-a-server);
+- [Facepunch Wiki: Keybinds](https://wiki.facepunch.com/rust/Keybinds);
+- [Facepunch Wiki: Useful commands](https://wiki.facepunch.com/rust/useful_commands);
 - [Facepunch: Maintenance — removal of `server.secure`](https://rust.facepunch.com/news/maintenance);
-- [Tailscale: Install on Linux](https://tailscale.com/docs/install/linux);
 - [Tailscale: NAT traversal and firewall ports](https://tailscale.com/docs/reference/faq/firewall-ports);
+- [WireGuard: Quick Start и PersistentKeepalive](https://www.wireguard.com/quickstart/);
+- [NetworkManager: параметры WireGuard](https://networkmanager.dev/docs/api/latest/settings-wireguard.html);
+- [Microsoft: New-NetFirewallRule](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule?view=windowsserver2025-ps);
 - [Carbon: Oxide Porting](https://carbonmod.gg/owners/oxide-porting);
 - [Carbon: production releases](https://github.com/CarbonCommunity/Carbon/releases);
 - [uMod: Raidable Bases](https://umod.org/plugins/raidable-bases);

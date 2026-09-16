@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -u
+
+service="rust-solo.service"
+rcon="$HOME/.local/bin/rust-rcon"
+log_viewer="$HOME/.local/bin/rust-server-log"
+ptyxis="$(command -v ptyxis || true)"
+
+if [[ -n "$ptyxis" && -x "$log_viewer" ]]; then
+  if ! "$ptyxis" --new-window --title 'Rust Server Events' -- "$log_viewer"; then
+    printf 'Warning: unable to open the Rust server event window.\n' >&2
+  fi
+else
+  printf 'Warning: Ptyxis or %s is unavailable; continuing with RCON only.\n' "$log_viewer" >&2
+fi
+
+printf 'Restarting Rust server...\n'
+if ! systemctl --user restart "$service"; then
+  printf 'Failed to restart %s\n' "$service" >&2
+  systemctl --user --no-pager --full status "$service" || true
+  read -r -p 'Press Enter to close...'
+  exit 1
+fi
+
+printf 'Waiting for localhost RCON'
+ready=false
+for _ in $(seq 1 120); do
+  if ! systemctl --user is-active --quiet "$service"; then
+    printf '\nServer stopped before RCON became ready.\n' >&2
+    systemctl --user --no-pager --full status "$service" || true
+    read -r -p 'Press Enter to close...'
+    exit 1
+  fi
+  if "$rcon" status >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  printf '.'
+  sleep 2
+done
+
+if [[ "$ready" != true ]]; then
+  printf '\nTimed out waiting for RCON.\n' >&2
+  read -r -p 'Press Enter to close...'
+  exit 1
+fi
+
+printf '\nRust server and RCON are ready.\n'
+printf 'Enter Rust/Carbon console commands. Local helpers: :status, :restart, :stop, :help, exit\n\n'
+
+while IFS= read -e -r -p 'rust-rcon> ' command; do
+  [[ -z "$command" ]] && continue
+  case "$command" in
+    exit|quit|:quit)
+      printf 'Console closed; the Rust server keeps running.\n'
+      break
+      ;;
+    :help)
+      printf ':status   show service and player status\n'
+      printf ':restart  restart the service and wait for RCON\n'
+      printf ':stop     stop the Rust server and close this console\n'
+      printf 'exit      close this console without stopping the server\n'
+      ;;
+    :status)
+      systemctl --user --no-pager --full status "$service" | sed -n '1,12p'
+      "$rcon" status || true
+      ;;
+    :restart)
+      systemctl --user restart "$service"
+      printf 'Restart requested. Reopen this shortcut after the server is ready.\n'
+      break
+      ;;
+    :stop)
+      systemctl --user stop "$service"
+      printf 'Rust server stopped.\n'
+      break
+      ;;
+    *)
+      "$rcon" "$command" || true
+      ;;
+  esac
+done
