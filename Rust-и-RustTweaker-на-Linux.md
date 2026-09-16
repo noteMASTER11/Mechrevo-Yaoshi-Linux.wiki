@@ -6,7 +6,7 @@ CachyOS через Proton, проверенный **16 сентября 2026 г�
 RustTweaker авторизуется, открывает основной интерфейс и меняет конфигурацию
 установленного Rust после исправления WMI и композиции WebView2.
 Также проверен нативный Rust Dedicated Server для одиночной игры через
-`localhost` без EAC.
+`localhost` и приватной игры вдвоём через Tailscale без EAC.
 
 Это не обход античита. Локально включить доверенную EAC-сессию для Rust под
 Proton не удалось и не должно подменяться эмуляцией успешной проверки. Доступ к
@@ -465,7 +465,7 @@ bash -c 'exec "${@/Rust.exe/RustClient.exe}"' -- %command% -graphics.shadowmode 
 RustTweaker закрывать нативный Steam после перехода лаунчера на `runinprefix`
 не требуется.
 
-## 12. Нативный локальный сервер для одиночной игры
+## 12. Нативный приватный сервер для одного-двух игроков
 
 Rust Dedicated Server имеет официальный Linux depot с App ID `258550`. Он не
 требует Proton и скачивается анонимно через SteamCMD. Согласно
@@ -507,8 +507,9 @@ tar -xzf "$steamcmd_root/steamcmd_linux.tar.gz" -C "$steamcmd_root"
 Готовый запускатель:
 [rust-solo-server.sh](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.sh).
 Он создаёт карту `Procedural Map` размером 2000 с seed `260916`, допускает
-одного игрока, хранит мир под identity `solo-local` и привязывает игровой порт
-`28015/UDP` к `127.0.0.1`.
+двух игроков и хранит мир под identity `solo-local`. Если Tailscale подключён,
+скрипт автоматически привязывает игровой порт `28015/UDP` к его адресу
+`100.x.x.x`; без Tailscale безопасно откатывается на `127.0.0.1`.
 
 ```bash
 curl -fL \
@@ -549,10 +550,42 @@ install -Dm644 rust-solo-server.cfg \
 выключенным.
 
 Steam query socket `28016/UDP` в Linux-сборке открывается Steamworks на всех
-интерфейсах, даже когда игровой `server.ip` равен `127.0.0.1`. Это не игровой
-порт: подключение игроков принимает только loopback-сокет `28015/UDP`. Не
-настраивайте port forwarding для `28015` и `28016`; если требуется скрыть даже
-query-ответы от локальной сети, дополнительно закройте `28016/UDP` в firewall.
+интерфейсах независимо от `server.ip`. Это не игровой порт: подключения игроков
+принимает только адрес, к которому привязан `28015/UDP`. Не настраивайте port
+forwarding для `28015` и `28016`; если требуется скрыть даже query-ответы от
+локальной сети, дополнительно закройте `28016/UDP` в firewall.
+
+### Tailscale без проброса портов
+
+Radmin VPN официально поддерживает только Windows. Для Linux и Windows удобно
+использовать Tailscale: он самостоятельно проходит NAT, а при невозможности
+прямого соединения использует реле. Проброс портов на роутере не требуется.
+
+На CachyOS/Arch Linux:
+
+```bash
+sudo pacman -S --needed tailscale
+sudo systemctl enable --now tailscaled.service
+sudo tailscale set --operator="$USER"
+tailscale up --accept-dns=false
+tailscale ip -4
+```
+
+Последняя команда выводит адрес сервера вида `100.x.x.x`. Флаг
+`--accept-dns=false` оставляет системный DNS без изменений; предупреждение о
+связке NetworkManager и `systemd-resolved` в таком режиме не мешает подключению
+по IP.
+
+Друг устанавливает Tailscale на Windows, принимает приглашение в тот же tailnet
+и проверяет доступность командой `tailscale ping 100.x.x.x`. `tailscale status`
+показывает `direct`, если удалось прямое соединение, либо `relay`, если трафик
+идёт через реле. Оба режима работают, но у реле выше задержка.
+
+После авторизации перезапустите сервер, чтобы запускатель подхватил Tailscale-IP:
+
+```bash
+systemctl --user restart rust-solo.service
+```
 
 ### Запуск через systemd пользователя
 
@@ -575,7 +608,9 @@ grep -F 'Server startup complete' "$log"
 ss -lunp | grep ':28015'
 ```
 
-Второй вывод должен показывать `127.0.0.1:28015`, а не `0.0.0.0:28015`.
+Второй вывод должен показывать Tailscale-IP `100.x.x.x:28015`; без активного
+Tailscale будет показан резервный `127.0.0.1:28015`. Адрес `0.0.0.0:28015`
+использоваться не должен.
 Состояние и остановка:
 
 ```bash
@@ -590,10 +625,10 @@ $HOME/.local/share/Steam/steamapps/common/RustDedicated/server/solo-local
 ```
 
 Для подключения запустите Rust через `RustClient.exe`, откройте консоль `F1` и
-введите:
+введите адрес из `tailscale ip -4`:
 
 ```text
-connect 127.0.0.1:28015
+connect 100.x.x.x:28015
 ```
 
 Сервер не появится в обычном списке EAC-secure серверов. Это ожидаемо для
@@ -621,7 +656,7 @@ find "$logs" -type f -name '*.log' -exec chmod 600 {} +
 опубликован, считайте пароль и активные сессии скомпрометированными: смените
 пароль и завершите другие сеансы.
 
-## 10. Обновления и откат
+## 14. Обновления и откат
 
 Обновление Rust может:
 
@@ -653,4 +688,9 @@ find "$logs" -type f -name '*.log' -exec chmod 600 {} +
 - [Facepunch: Updated Linux Plans](https://rust.facepunch.com/news/updated-linux-plans);
 - [Facepunch: The Lumberjack — EAC and Proton](https://rust.facepunch.com/news/the-lumberjack);
 - [Facepunch Support: Launching Rust with EAC disabled](https://support.facepunchstudios.com/hc/en-us/articles/15041503601437-Launching-Rust-with-EAC-disabled-RustClient-exe);
+- [Facepunch Wiki: Creating a server](https://wiki.facepunch.com/rust/Creating-a-server);
+- [Facepunch: Maintenance — removal of `server.secure`](https://rust.facepunch.com/news/maintenance);
+- [Tailscale: Install on Linux](https://tailscale.com/docs/install/linux);
+- [Tailscale: NAT traversal and firewall ports](https://tailscale.com/docs/reference/faq/firewall-ports);
+- [Radmin VPN system requirements](https://www.radmin-vpn.com/help/);
 - [Microsoft: WebView2 for WPF](https://learn.microsoft.com/en-us/microsoft-edge/webview2/platforms/wpf).
