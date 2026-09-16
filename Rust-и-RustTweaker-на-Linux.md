@@ -506,7 +506,7 @@ tar -xzf "$steamcmd_root/steamcmd_linux.tar.gz" -C "$steamcmd_root"
 
 Готовый запускатель:
 [rust-solo-server.sh](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-solo-server.sh).
-Он создаёт карту `Procedural Map` размером 2000 с seed `260916`, допускает
+Он создаёт карту `Procedural Map` размером 2600 с seed `260916`, допускает
 двух игроков и хранит мир под identity `solo-local`. Если Tailscale подключён,
 скрипт автоматически привязывает игровой порт `28015/UDP` к его адресу
 `100.x.x.x`; без Tailscale безопасно откатывается на `127.0.0.1`.
@@ -546,8 +546,8 @@ install -Dm644 rust-solo-server.cfg \
 
 Не передавайте `+app.port -1` в командной строке: парсер Rust теряет знак и
 превращает значение в положительное `1`. Из `server.cfg` отрицательное значение
-читается правильно. RCON в этой конфигурации также не задаётся и остаётся
-выключенным.
+читается правильно. Для локального администрирования RCON можно безопасно
+привязать только к `127.0.0.1`; пример ниже не публикует его в Tailscale или LAN.
 
 Steam query socket `28016/UDP` в Linux-сборке открывается Steamworks на всех
 интерфейсах независимо от `server.ip`. Это не игровой порт: подключения игроков
@@ -634,6 +634,222 @@ connect 100.x.x.x:28015
 Сервер не появится в обычном списке EAC-secure серверов. Это ожидаемо для
 `-insecure`; подключение выполняется напрямую.
 
+### Carbon вместо Oxide
+
+Carbon и Oxide нельзя держать в одной установке одновременно. Перед миграцией
+сервер нужно остановить и вернуть изменённые Oxide DLL в
+`RustDedicated_Data/Managed` к оригинальным файлам Facepunch. Самый простой
+воспроизводимый способ — выполнить SteamCMD `app_update 258550 validate`, а затем
+распаковать production-сборку Carbon в корень сервера. Подробности есть в
+[официальной инструкции по миграции](https://carbonmod.gg/owners/oxide-porting).
+
+Для Linux нужен asset `Carbon.Linux.Release.tar.gz` из production release:
+
+```bash
+server_root="$HOME/.local/share/Steam/steamapps/common/RustDedicated"
+curl -fL \
+  https://github.com/CarbonCommunity/Carbon/releases/download/production_build/Carbon.Linux.Release.tar.gz \
+  -o /tmp/Carbon.Linux.Release.tar.gz
+tar -xzf /tmp/Carbon.Linux.Release.tar.gz -C "$server_root"
+chmod 755 "$server_root/carbon.sh" "$server_root/carbon/tools/environment.sh"
+```
+
+Запускатель должен вызывать `carbon.sh`, а не `RustDedicated` напрямую. В
+проверенной 16 сентября 2026 года конфигурации использовался Carbon `2.0.259`.
+Каталоги отличаются от Oxide:
+
+```text
+carbon/plugins/   плагины .cs
+carbon/configs/   конфигурации плагинов
+carbon/data/      данные, профили и CopyPaste-шаблоны
+carbon/lang/      локализации
+```
+
+Установленные и проверенные плагины:
+
+- Admin Panel `1.4.8`;
+- Admin Radar `5.4.3`;
+- Copy Paste `4.3.0`;
+- Death Notes `6.5.5`;
+- Night Zombies `3.4.3`;
+- Raidable Bases Free `3.1.9`;
+- RandomRaids `2.0.5` из личной покупки на Codefling.
+
+Платный `RandomRaids.cs` нельзя публиковать в wiki или репозитории. Его следует
+копировать из личной загрузки прямо в `carbon/plugins/`.
+
+Night Zombies `3.4.3` использует удалённые методы пула Facepunch. Под Carbon
+понадобились две совместимые замены:
+
+```csharp
+List<BasePlayer> players = Facepunch.Pool.Get<List<BasePlayer>>();
+Facepunch.Pool.FreeUnmanaged(ref players);
+```
+
+После правки сервер подтвердил `Loaded plugin Night Zombies v3.4.3`. Оригинал
+плагина нужно сохранить перед изменением: при обновлении файл может быть
+перезаписан.
+
+### Raidable Bases: шаблоны и автоспавн
+
+Raidable Bases обязательно требует Copy Paste. Одного `RaidableBases.cs`
+недостаточно: файлы баз должны лежать строго в каталоге нижнего регистра:
+
+```text
+carbon/data/copypaste/
+```
+
+Для тестового duo-сервера использовалась бесплатная коллекция
+[lLexian/RB_Bases](https://github.com/lLexian/RB_Bases) на commit
+`cd7c808f2f4f92cae203868c6b9365aac046e756`. Все 38 JSON-файлов прошли проверку
+синтаксиса. Пять активных файлов названы `RaidBase1.json` … `RaidBase5.json`,
+потому что эти имена уже записаны в стандартном free-профиле
+`carbon/data/RaidableBases/Profiles/RaidBases.json`.
+
+Старый шаблон `3x3x3_beta` вставлялся, но не содержал пригодных контейнеров;
+Raidable Bases сообщил `No usable containers found` и выбрал следующую базу.
+Его заменили на `3x3x3_betav2_a`. Это важная проверка для любых скачанных
+пакетов: успешный CopyPaste ещё не означает, что шаблон годится для события.
+
+Для одного постоянно готового события в `carbon/configs/RaidableBases.json`:
+
+```json
+"Always Maintain Max Events": true,
+"Max Maintained Events": 1,
+"Max Maintained Events (When Deep Sea Is Open)": 1,
+"Minimum Required Players Online": 0
+```
+
+Рабочий запуск дал 246 потенциальных точек на карте 2600, затем сообщения
+`You've successfully pasted the structure` и `RaidBase2 ... 19 items`.
+Стандартный free-профиль также включает по два murderer и scientist NPC.
+
+Если Copy Paste зависает на `waiting for Steam definitions`, а журнал повторяет
+`SteamServer Connection Failure (NoConnection)`, для шаблонов со `skinid=0`
+можно установить режим без скинов:
+
+```json
+"Skins (0=no skins, 1=all, 2=no paid skins, 3=allow specified only, 4=block specified only)": 0
+```
+
+В Copy Paste `4.3.0` дополнительно потребовался fallback: при `NoSkins` не ждать
+пустой `Steamworks.SteamInventory.Definitions`, а продолжать обработку с пустым
+массивом. Без этого поддерживаемое событие навсегда оставалось в очереди.
+
+### Учебный RandomRaids
+
+Для редкого и мягкого рейда на базу игрока использовались такие параметры:
+
+- максимум один рейд одновременно;
+- цель обязана быть онлайн и иметь `randomraids.use`;
+- таймер 14 400 секунд, шанс 10% на проверку — математическое ожидание около
+  одного события на 40 часов работы сервера;
+- только профиль `easy`: три NPC, без дополнительных волн, 75 HP, два выстрела
+  ракетами, два взрывных предмета, множитель урона строениям `0.35`, игроку
+  `0.5`, `aimConeScale=4`;
+- триггеры за убийства NPC и завершение Raidable Bases отключены.
+
+У профилей `medium`, `hard`, `expert` и `nightmare` пороги авторизованных
+игроков и блоков подняты до недостижимых значений. Это оставляет их в конфиге
+для будущего обучения, но случайный таймер выбирает только `easy`.
+
+### Владелец, права и отрицательные permissions
+
+SteamID64 владельца хранится в:
+
+```text
+server/solo-local/cfg/users.cfg
+```
+
+Формат:
+
+```text
+ownerid <STEAMID64> "имя" ""
+```
+
+После запуска Carbon права удобно назначать через серверную консоль или RCON:
+
+```text
+c.usergroup add <STEAMID64> admin
+c.grant group admin *
+```
+
+Wildcard включает также отрицательные флаги. Их нужно отозвать, иначе часть
+модов будет вести себя противоположно ожиданиям:
+
+```text
+c.revoke group admin randomraids.ignore
+c.revoke group admin deathnotes.cantsee
+c.revoke group admin deathnotes.suppress
+c.revoke group admin deathnotes.seeteamonly
+c.revoke group admin raidablebases.banned
+c.revoke group admin raidablebases.block.fauxadmin
+c.revoke group admin raidablebases.block.filenames
+c.revoke group admin raidablebases.notitle
+```
+
+Команда `c.show group admin` должна показывать только SteamID владельца. Другу
+не нужно выдавать `ownerid`, `moderatorid` или добавлять его в Carbon `admin`.
+
+### Локальный RCON и ярлык консоли
+
+WebSocket RCON привязан только к loopback:
+
+```text
++rcon.ip 127.0.0.1
++rcon.port 28017
++rcon.web 1
++rcon.password <случайный длинный пароль>
+```
+
+Пароль хранится отдельно в `~/.config/rust-solo/rcon-password` с правами `0600`.
+Создание без вывода секрета в историю команд:
+
+```bash
+install -d -m 700 "$HOME/.config/rust-solo"
+umask 077
+openssl rand -hex 24 > "$HOME/.config/rust-solo/rcon-password"
+```
+
+Проверка привязки:
+
+```bash
+ss -ltnp '( sport = :28017 )'
+```
+
+Допустим только адрес `127.0.0.1:28017`, не `0.0.0.0` и не Tailscale-IP.
+Локальный клиент `~/.local/bin/rust-rcon` позволяет управлять сервером без
+перезапуска:
+
+```bash
+rust-rcon status
+rust-rcon c.plugins
+rust-rcon c.reload RandomRaids
+rust-rcon rb.config list
+```
+
+Проверенный клиент использует стандартный WebSocket RCON-протокол Rust и не
+требует внешней Python-библиотеки. Через тот же канал можно позже вызвать
+`rbevent`, перезагрузить профиль или выполнить другие серверные команды.
+
+Ярлык `~/Desktop/Rust Server Console.desktop` запускает
+`~/.local/bin/rust-server-console`: команда `systemctl --user restart` стартует
+остановленный сервер или перезапускает работающий, скрипт ждёт готовности RCON и
+оставляет интерактивный prompt. `exit` закрывает терминал, не останавливая
+сервер; локальные команды `:status`, `:restart` и `:stop` управляют службой.
+
+Чтобы каталог сервера был рядом с другими закладками GNOME Files, добавьте
+строку сразу после нужной записи в `~/.config/gtk-3.0/bookmarks`:
+
+```text
+file:///home/user/.local/share/Steam/steamapps/common/RustDedicated Rust Dedicated Server
+```
+
+При смене размера карты старые файлы `proceduralmap.<size>.<seed>.*` можно
+удалять только при остановленном сервере. Сначала перечислите точные имена и
+отправьте только старый размер в корзину через `gio trash`; не удаляйте весь
+identity-каталог, поскольку там же находятся `users.cfg`, базы игроков и логи.
+
 ## 13. Безопасность журналов RustTweaker
 
 **Не публикуйте каталог `logs/` RustTweaker.** В версии 2.2.2 журнал записывает
@@ -692,5 +908,13 @@ find "$logs" -type f -name '*.log' -exec chmod 600 {} +
 - [Facepunch: Maintenance — removal of `server.secure`](https://rust.facepunch.com/news/maintenance);
 - [Tailscale: Install on Linux](https://tailscale.com/docs/install/linux);
 - [Tailscale: NAT traversal and firewall ports](https://tailscale.com/docs/reference/faq/firewall-ports);
+- [Carbon: Oxide Porting](https://carbonmod.gg/owners/oxide-porting);
+- [Carbon: production releases](https://github.com/CarbonCommunity/Carbon/releases);
+- [uMod: Raidable Bases](https://umod.org/plugins/raidable-bases);
+- [uMod: Copy Paste](https://umod.org/plugins/copy-paste);
+- [uMod: Admin Radar](https://umod.org/plugins/admin-radar);
+- [uMod: Death Notes](https://umod.org/plugins/death-notes);
+- [uMod: Admin Panel](https://umod.org/plugins/admin-panel);
+- [uMod: Night Zombies](https://umod.org/plugins/night-zombies);
 - [Radmin VPN system requirements](https://www.radmin-vpn.com/help/);
 - [Microsoft: WebView2 for WPF](https://learn.microsoft.com/en-us/microsoft-edge/webview2/platforms/wpf).
