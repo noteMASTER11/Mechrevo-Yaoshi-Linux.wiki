@@ -75,6 +75,9 @@ RTX 5080 Laptop и BIOS N.1.13MRO16.
 - [[RFAD SE 6.2 через Wine]] — быстрый штатный Inno Setup, WebView2-лаунчер,
   диагностика DirectX/ENB и устранение зависания стартовой сцены заменой
   Wine Mono на Microsoft .NET Framework 4.8.
+- [[Rust и RustTweaker на Linux]] — честные ограничения EAC в Proton, запуск
+  `RustClient.exe` на unsecure-серверах, установка Tweaker в префикс Rust,
+  исправление WMI/HWID и рабочее отображение WebView2 поверх прозрачного WPF.
 
 ## Сеть и задержка
 
