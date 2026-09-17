@@ -418,7 +418,7 @@ def main() -> int:
     with (result_dir / "metrics.json").open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, ensure_ascii=False, indent=2)
     with (result_dir / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["run", "map", "section", "metric", "value"])
         for run, maps in metrics.items():
             for map_name, sections in maps.items():
