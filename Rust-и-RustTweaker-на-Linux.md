@@ -1087,22 +1087,29 @@ Comment=Control Rust, Carbon, RCON, logs and resource usage in one terminal dash
 Exec=ptyxis --new-window --title=Rust Server Control -- /home/ИМЯ_ПОЛЬЗОВАТЕЛЯ/.local/bin/rust-server-tui
 Icon=/home/ИМЯ_ПОЛЬЗОВАТЕЛЯ/.local/share/Steam/appcache/librarycache/252490/logo.png
 Terminal=false
-Categories=Game;System;
+Categories=Game;
 StartupNotify=true
 ```
 
-Файл на `~/Desktop` сам по себе не регистрирует приложение в меню GNOME.
-Сохраните одинаковую запись также в XDG-каталоге приложений и обновите базу:
+Файл на `~/Desktop` сам по себе не регистрирует приложение в меню GNOME. Не
+переиспользуйте desktop ID старого лаунчера: запущенный GNOME Shell может
+продолжить выполнять закэшированный `Exec`, даже когда файл на диске уже
+изменён. Сохраните запись под новым ID и новым отображаемым именем:
 
 ```bash
 install -Dm755 'Rust Server Console.desktop' \
-  "$HOME/.local/share/applications/rust-server-console.desktop"
+  "$HOME/.local/share/applications/rust-server-control-tui.desktop"
+desktop-file-edit --set-name='Rust Server Control (TUI)' \
+  "$HOME/.local/share/applications/rust-server-control-tui.desktop"
 update-desktop-database "$HOME/.local/share/applications"
 ```
 
-Проверочный `gtk4-launch rust-server-console` должен открыть dashboard. Если в
-`~/.local/share/applications` осталась более старая запись с тем же именем, она
-имеет приоритет для меню GNOME, даже когда файл на рабочем столе уже обновлён.
+Для тематического значка выполните `gtk-update-icon-cache -f -t` для своего
+каталога hicolor после установки PNG. Проверочный
+`gtk4-launch rust-server-control-tui` должен открыть dashboard. Старый
+закэшированный ярлык можно временно обезвредить совместимым wrapper'ом
+`rust-server-console`, который делает только `exec rust-server-tui`; прежний
+скрипт при необходимости сохраните под именем `rust-server-console-legacy`.
 
 Старый запускатель синхронно создавал вложенный Ptyxis до вызова `systemctl`.
 Если до этого не было процесса Ptyxis, первый terminal client не возвращался,
