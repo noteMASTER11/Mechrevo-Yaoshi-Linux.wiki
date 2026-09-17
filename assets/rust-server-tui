@@ -155,6 +155,25 @@ class ServerBackend:
         self.monotonic = monotonic or time.monotonic
         self.wall_time = wall_time or time.time
         self._cpu_sample = None
+        self._rcon_cache = None
+        self._rcon_last_poll = float("-inf")
+        self._wireguard_cache = None
+        self._wireguard_last_poll = float("-inf")
+
+    @staticmethod
+    def _apply_rcon_cache(snapshot, cache):
+        for name in ("hostname", "version", "map_name", "players", "raw_rcon"):
+            setattr(snapshot, name, cache[name])
+
+    @staticmethod
+    def _apply_wireguard_cache(snapshot, cache):
+        for name in (
+            "wireguard_state",
+            "wireguard_handshake",
+            "wireguard_rx",
+            "wireguard_tx",
+        ):
+            setattr(snapshot, name, cache[name])
 
     def _service(self, action):
         return self.runner.run(["systemctl", "--user", action, SERVICE], timeout=90.0)
@@ -240,46 +259,81 @@ class ServerBackend:
             error=(shown.stderr.strip() if shown.returncode else ""),
         )
         if wg_present:
-            handshake_result = self.runner.run(
-                ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "latest-handshakes"],
-                timeout=5.0,
-            )
-            transfer_result = self.runner.run(
-                ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "transfer"],
-                timeout=5.0,
-            )
-            if handshake_result.returncode != 0:
-                snapshot.wireguard_state = "error"
+            if self._wireguard_cache is not None and now - self._wireguard_last_poll < 5.0:
+                self._apply_wireguard_cache(snapshot, self._wireguard_cache)
             else:
-                peer_lines = [line.split("\t") for line in handshake_result.stdout.splitlines() if line.strip()]
-                snapshot.wireguard_state = "waiting"
-                if peer_lines:
-                    peer = peer_lines[0]
-                    if len(peer) >= 2:
+                self._wireguard_last_poll = now
+                handshake_result = self.runner.run(
+                    ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "latest-handshakes"],
+                    timeout=5.0,
+                )
+                transfer_result = self.runner.run(
+                    ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "transfer"],
+                    timeout=5.0,
+                )
+                if handshake_result.returncode == 0 and transfer_result.returncode == 0:
+                    peer_lines = [
+                        line.split("\t")
+                        for line in handshake_result.stdout.splitlines()
+                        if line.strip()
+                    ]
+                    snapshot.wireguard_state = "waiting"
+                    if peer_lines and len(peer_lines[0]) >= 2:
                         try:
-                            handshake = int(peer[1])
+                            handshake = int(peer_lines[0][1])
                             if handshake > 0:
                                 age = max(0, int(self.wall_time() - handshake))
                                 snapshot.wireguard_handshake = f"{_format_duration(age)} ago"
                                 snapshot.wireguard_state = "connected" if age <= 180 else "stale"
                         except (ValueError, IndexError):
                             snapshot.wireguard_state = "error"
-            if transfer_result.returncode == 0:
-                transfer_lines = [line.split("\t") for line in transfer_result.stdout.splitlines() if line.strip()]
-                if transfer_lines and len(transfer_lines[0]) >= 3:
-                    try:
-                        snapshot.wireguard_rx = _format_transfer(int(transfer_lines[0][1]))
-                        snapshot.wireguard_tx = _format_transfer(int(transfer_lines[0][2]))
-                    except ValueError:
-                        pass
+                    transfer_lines = [
+                        line.split("\t")
+                        for line in transfer_result.stdout.splitlines()
+                        if line.strip()
+                    ]
+                    if transfer_lines and len(transfer_lines[0]) >= 3:
+                        try:
+                            snapshot.wireguard_rx = _format_transfer(int(transfer_lines[0][1]))
+                            snapshot.wireguard_tx = _format_transfer(int(transfer_lines[0][2]))
+                        except ValueError:
+                            pass
+                    self._wireguard_cache = {
+                        name: getattr(snapshot, name)
+                        for name in (
+                            "wireguard_state",
+                            "wireguard_handshake",
+                            "wireguard_rx",
+                            "wireguard_tx",
+                        )
+                    }
+                elif self._wireguard_cache is not None:
+                    self._apply_wireguard_cache(snapshot, self._wireguard_cache)
+                else:
+                    snapshot.wireguard_state = "error"
+        else:
+            self._wireguard_cache = None
+            self._wireguard_last_poll = float("-inf")
         if active != "active":
+            self._rcon_cache = None
+            self._rcon_last_poll = float("-inf")
             return snapshot
 
+        if self._rcon_cache is not None and now - self._rcon_last_poll < 5.0:
+            self._apply_rcon_cache(snapshot, self._rcon_cache)
+            snapshot.rcon_state = "ready"
+            return snapshot
+
+        self._rcon_last_poll = now
         status = self.rcon("status")
         snapshot.raw_rcon = (status.stdout or status.stderr).strip()
         if status.returncode != 0:
-            snapshot.rcon_state = "error"
             snapshot.error = status.stderr.strip() or f"rust-rcon exited {status.returncode}"
+            if self._rcon_cache is not None:
+                self._apply_rcon_cache(snapshot, self._rcon_cache)
+                snapshot.rcon_state = "degraded"
+            else:
+                snapshot.rcon_state = "error"
             return snapshot
         snapshot.rcon_state = "ready"
         fields = _rcon_fields(status.stdout)
@@ -287,6 +341,10 @@ class ServerBackend:
         snapshot.version = fields.get("version", "—")
         snapshot.map_name = fields.get("map", "—")
         snapshot.players = fields.get("players", "—")
+        self._rcon_cache = {
+            name: getattr(snapshot, name)
+            for name in ("hostname", "version", "map_name", "players", "raw_rcon")
+        }
         return snapshot
 
 
