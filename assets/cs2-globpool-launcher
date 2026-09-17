@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+controller=${CS2_AFFINITY_CONTROLLER:-/home/user/.local/libexec/cs2-globpool-affinity}
+steam_bin=${CS2_STEAM_BIN:-/usr/bin/steam}
+unit=${CS2_AFFINITY_UNIT:-cs2-globpool-affinity}
+state_dir=${CS2_AFFINITY_STATE_DIR:-/home/user/.local/state/cs2-globpool-affinity}
+worker_cpus=${CS2_WORKER_CPUS:-0-23}
+
+[[ -x "$controller" ]] || {
+  echo "CS2 affinity controller is missing or not executable: $controller" >&2
+  exit 1
+}
+[[ -x "$steam_bin" ]] || {
+  echo "Steam executable is missing or not executable: $steam_bin" >&2
+  exit 1
+}
+
+mkdir -p -- "$state_dir"
+
+if ! systemctl --user is-active --quiet "$unit.service"; then
+  systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
+  systemd-run --user \
+    --unit="$unit" \
+    --collect \
+    --property=Nice=5 \
+    --setenv="CS2_AFFINITY_OUTPUT=$state_dir/affinity.csv" \
+    --setenv="CS2_WORKER_CPUS=$worker_cpus" \
+    "$controller" >/dev/null
+fi
+
+exec "$steam_bin" -applaunch 730

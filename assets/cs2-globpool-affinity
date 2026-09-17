@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -u
+
+target_pid=${CS2_AFFINITY_PID:-}
+worker_cpus=${CS2_WORKER_CPUS:-0-23}
+interval=${CS2_AFFINITY_INTERVAL:-0.5}
+output=${CS2_AFFINITY_OUTPUT:?CS2_AFFINITY_OUTPUT must name the CSV log}
+wait_seconds=${CS2_AFFINITY_WAIT_SECONDS:-600}
+
+mkdir -p -- "$(dirname -- "$output")"
+printf 'time_epoch,pid,tid,name,old_cpus,new_cpus,result\n' >"$output"
+
+normalized_mask=$(taskset -c "$worker_cpus" awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status 2>/dev/null) || {
+  echo "Invalid or unavailable CPU mask: $worker_cpus" >&2
+  exit 2
+}
+
+if [[ -z "$target_pid" ]]; then
+  [[ "$wait_seconds" =~ ^[0-9]+$ ]] || {
+    echo "CS2_AFFINITY_WAIT_SECONDS must be a non-negative integer" >&2
+    exit 2
+  }
+  wait_deadline=$((SECONDS + wait_seconds))
+  while :; do
+    target_pid=$(pgrep -n -x cs2 2>/dev/null || true)
+    [[ -n "$target_pid" ]] && break
+    if (( SECONDS >= wait_deadline )); then
+      echo "CS2 did not start within $wait_seconds seconds" >&2
+      exit 3
+    fi
+    sleep 0.25
+  done
+fi
+
+[[ "$target_pid" =~ ^[0-9]+$ ]] || {
+  echo "Invalid target PID: $target_pid" >&2
+  exit 2
+}
+
+while [[ -d "/proc/$target_pid/task" ]]; do
+  for task_dir in "/proc/$target_pid"/task/*; do
+    [[ -d "$task_dir" ]] || continue
+    tid=${task_dir##*/}
+    name=$(<"$task_dir/comm") 2>/dev/null || continue
+    [[ "$name" == GlobPool/* ]] || continue
+
+    old_mask=$(awk '/^Cpus_allowed_list:/ {print $2}' "$task_dir/status" 2>/dev/null) || continue
+    [[ "$old_mask" == "$normalized_mask" ]] && continue
+
+    timestamp=$(date +%s.%N)
+    if taskset -pc "$worker_cpus" "$tid" >/dev/null 2>&1; then
+      new_mask=$(awk '/^Cpus_allowed_list:/ {print $2}' "$task_dir/status" 2>/dev/null || printf 'exited')
+      result=applied
+    else
+      new_mask=$(awk '/^Cpus_allowed_list:/ {print $2}' "$task_dir/status" 2>/dev/null || printf 'exited')
+      result=failed
+    fi
+    printf '%s,%s,%s,%s,%s,%s,%s\n' \
+      "$timestamp" "$target_pid" "$tid" "$name" "$old_mask" "$new_mask" "$result" >>"$output"
+  done
+  sleep "$interval"
+done

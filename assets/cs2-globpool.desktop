@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Counter-Strike 2 — Balanced GlobPool
+Name[ru]=Counter-Strike 2 — исправленный GlobPool
+Comment=Keep CS2 render threads on P-cores and allow GlobPool workers on all cores
+Comment[ru]=Оставить рендер CS2 на P-ядрах, а рабочие потоки GlobPool разрешить на всех ядрах
+Exec=/home/user/.local/bin/cs2-globpool
+TryExec=/home/user/.local/bin/cs2-globpool
+Icon=/home/user/.local/share/Steam/appcache/librarycache/730/logo.png
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=CS2;Counter-Strike;Steam;GlobPool;P-Cores;
+StartupNotify=true
+PrefersNonDefaultGPU=true

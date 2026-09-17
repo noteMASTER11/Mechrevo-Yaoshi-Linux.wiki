@@ -16,6 +16,7 @@
 - [[Garrys Mod и HTML-меню]]
 - [[OCCT и мониторинг мощности]]
 - [[Counter-Strike 2 и тестирование производительности]]
+- [[Статтеры CS2 в Arms Race и Deathmatch]]
 - [[Logitech G923 и BeamNG.drive на Linux]]
 - [[TruckersMP в нативной ETS2 на Linux]]
 - [[Быстрая распаковка FreeArc-репаков в Linux]]
