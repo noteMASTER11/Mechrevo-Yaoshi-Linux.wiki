@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""One-window terminal dashboard for the local Carbon/Rust server."""
+
+import argparse
+from collections import deque
+import curses
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+
+
+SERVICE = "rust-solo.service"
+RCON = Path.home() / ".local/bin/rust-rcon"
+LOG_FILE = (
+    Path.home()
+    / ".local/share/Steam/steamapps/common/RustDedicated/server/solo-local/server.log"
+)
+UNIT_FILE = Path.home() / ".config/systemd/user/rust-solo.service"
+
+KEY_F2 = curses.KEY_F2
+KEY_F3 = curses.KEY_F3
+KEY_F4 = curses.KEY_F4
+KEY_F5 = curses.KEY_F5
+KEY_F6 = curses.KEY_F6
+KEY_F10 = curses.KEY_F10
+KEY_LEFT = curses.KEY_LEFT
+KEY_RIGHT = curses.KEY_RIGHT
+KEY_HOME = curses.KEY_HOME
+KEY_END = curses.KEY_END
+KEY_BACKSPACE = curses.KEY_BACKSPACE
+KEY_DC = curses.KEY_DC
+KEY_UP = curses.KEY_UP
+KEY_DOWN = curses.KEY_DOWN
+KEY_PPAGE = curses.KEY_PPAGE
+KEY_NPAGE = curses.KEY_NPAGE
+
+
+@dataclass
+class CommandResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class CommandRunner:
+    def run(self, args, timeout=10.0):
+        try:
+            completed = subprocess.run(
+                list(args),
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+                shell=False,
+            )
+            return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+        except subprocess.TimeoutExpired as error:
+            stdout = error.stdout or ""
+            stderr = error.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode(errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            return CommandResult(124, stdout, stderr or f"Timed out after {timeout:g}s")
+        except OSError as error:
+            return CommandResult(127, "", str(error))
+
+
+@dataclass
+class ServerSnapshot:
+    active_state: str = "unknown"
+    sub_state: str = "unknown"
+    main_pid: int = 0
+    uptime: str = "—"
+    cpu_percent: object = None
+    memory: str = "—"
+    tasks: int = 0
+    listener: bool = False
+    wireguard: bool = False
+    wireguard_state: str = "down"
+    wireguard_handshake: str = "never"
+    wireguard_rx: str = "0 B"
+    wireguard_tx: str = "0 B"
+    rcon_state: str = "waiting"
+    hostname: str = "—"
+    version: str = "—"
+    map_name: str = "—"
+    players: str = "—"
+    raw_rcon: str = ""
+    error: str = ""
+
+
+def _format_duration(seconds):
+    seconds = max(0, int(seconds))
+    days, remainder = divmod(seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _format_bytes(value):
+    value = max(0, int(value))
+    if value >= 1024 ** 3:
+        return f"{value / 1024 ** 3:.1f} GiB"
+    return f"{value / 1024 ** 2:.0f} MiB"
+
+
+def _format_transfer(value):
+    value = max(0, int(value))
+    if value >= 1024 ** 3:
+        return f"{value / 1024 ** 3:.1f} GiB"
+    if value >= 1024 ** 2:
+        return f"{value / 1024 ** 2:.1f} MiB"
+    if value >= 1024:
+        return f"{value / 1024:.1f} KiB"
+    return f"{value} B"
+
+
+def _properties(text):
+    values = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def _rcon_fields(text):
+    fields = {}
+    aliases = {"hostname": "hostname", "version": "version", "map": "map", "players": "players"}
+    for line in text.splitlines():
+        match = re.match(r"\s*([A-Za-z]+)\s*:\s*(.*?)\s*$", line)
+        if match and match.group(1).lower() in aliases:
+            fields[aliases[match.group(1).lower()]] = match.group(2)
+    return fields
+
+
+class ServerBackend:
+    def __init__(self, runner=None, monotonic=None, wall_time=None):
+        self.runner = runner or CommandRunner()
+        self.monotonic = monotonic or time.monotonic
+        self.wall_time = wall_time or time.time
+        self._cpu_sample = None
+
+    def _service(self, action):
+        return self.runner.run(["systemctl", "--user", action, SERVICE], timeout=90.0)
+
+    def start(self):
+        return self._service("start")
+
+    def stop(self):
+        return self._service("stop")
+
+    def restart(self):
+        return self._service("restart")
+
+    def rcon(self, command):
+        return self.runner.run([str(RCON), command], timeout=15.0)
+
+    def journal(self):
+        return self.runner.run(
+            ["journalctl", "--user", "-u", SERVICE, "--no-pager", "-n", "40"],
+            timeout=10.0,
+        )
+
+    def collect_snapshot(self):
+        shown = self.runner.run(
+            [
+                "systemctl",
+                "--user",
+                "show",
+                SERVICE,
+                "--property=ActiveState,SubState,MainPID,ActiveEnterTimestampMonotonic,CPUUsageNSec,MemoryCurrent,TasksCurrent",
+            ],
+            timeout=5.0,
+        )
+        props = _properties(shown.stdout)
+        active = props.get("ActiveState", "unknown")
+        try:
+            pid = int(props.get("MainPID", "0"))
+        except ValueError:
+            pid = 0
+        now = self.monotonic()
+        uptime = "—"
+        try:
+            entered = int(props.get("ActiveEnterTimestampMonotonic", "0")) / 1_000_000
+            if active == "active" and entered > 0:
+                uptime = _format_duration(now - entered)
+        except ValueError:
+            pass
+
+        cpu_percent = None
+        try:
+            cpu_ns = int(props.get("CPUUsageNSec", ""))
+            if self._cpu_sample is not None:
+                old_ns, old_time = self._cpu_sample
+                elapsed = now - old_time
+                if elapsed > 0 and cpu_ns >= old_ns:
+                    cpu_percent = round((cpu_ns - old_ns) / 1_000_000_000 / elapsed * 100, 1)
+            self._cpu_sample = (cpu_ns, now)
+        except ValueError:
+            self._cpu_sample = None
+        try:
+            memory_bytes = int(props.get("MemoryCurrent", "0"))
+            memory = _format_bytes(memory_bytes) if memory_bytes else "0 MiB"
+        except ValueError:
+            memory = "—"
+        try:
+            tasks = int(props.get("TasksCurrent", "0"))
+        except ValueError:
+            tasks = 0
+
+        sockets = self.runner.run(["ss", "-H", "-lun"], timeout=5.0)
+        wireguard = self.runner.run(["ip", "-brief", "address", "show", "wg-rust"], timeout=5.0)
+        wg_present = wireguard.returncode == 0 and "wg-rust" in wireguard.stdout
+        snapshot = ServerSnapshot(
+            active_state=active,
+            sub_state=props.get("SubState", "unknown"),
+            main_pid=pid,
+            uptime=uptime,
+            cpu_percent=cpu_percent,
+            memory=memory,
+            tasks=tasks,
+            listener=sockets.returncode == 0 and bool(re.search(r"(?:0\.0\.0\.0|\*)?:28015\b", sockets.stdout)),
+            wireguard=wg_present,
+            error=(shown.stderr.strip() if shown.returncode else ""),
+        )
+        if wg_present:
+            handshake_result = self.runner.run(
+                ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "latest-handshakes"],
+                timeout=5.0,
+            )
+            transfer_result = self.runner.run(
+                ["sudo", "-n", "/usr/bin/wg", "show", "wg-rust", "transfer"],
+                timeout=5.0,
+            )
+            if handshake_result.returncode != 0:
+                snapshot.wireguard_state = "error"
+            else:
+                peer_lines = [line.split("\t") for line in handshake_result.stdout.splitlines() if line.strip()]
+                snapshot.wireguard_state = "waiting"
+                if peer_lines:
+                    peer = peer_lines[0]
+                    if len(peer) >= 2:
+                        try:
+                            handshake = int(peer[1])
+                            if handshake > 0:
+                                age = max(0, int(self.wall_time() - handshake))
+                                snapshot.wireguard_handshake = f"{_format_duration(age)} ago"
+                                snapshot.wireguard_state = "connected" if age <= 180 else "stale"
+                        except (ValueError, IndexError):
+                            snapshot.wireguard_state = "error"
+            if transfer_result.returncode == 0:
+                transfer_lines = [line.split("\t") for line in transfer_result.stdout.splitlines() if line.strip()]
+                if transfer_lines and len(transfer_lines[0]) >= 3:
+                    try:
+                        snapshot.wireguard_rx = _format_transfer(int(transfer_lines[0][1]))
+                        snapshot.wireguard_tx = _format_transfer(int(transfer_lines[0][2]))
+                    except ValueError:
+                        pass
+        if active != "active":
+            return snapshot
+
+        status = self.rcon("status")
+        snapshot.raw_rcon = (status.stdout or status.stderr).strip()
+        if status.returncode != 0:
+            snapshot.rcon_state = "error"
+            snapshot.error = status.stderr.strip() or f"rust-rcon exited {status.returncode}"
+            return snapshot
+        snapshot.rcon_state = "ready"
+        fields = _rcon_fields(status.stdout)
+        snapshot.hostname = fields.get("hostname", "—")
+        snapshot.version = fields.get("version", "—")
+        snapshot.map_name = fields.get("map", "—")
+        snapshot.players = fields.get("players", "—")
+        return snapshot
+
+
+class LogFollower:
+    def __init__(self, path, max_lines=5000):
+        self.path = Path(path)
+        self.lines = deque(maxlen=max_lines)
+        self.follow = True
+        self.scroll = 0
+        self._identity = None
+        self._offset = 0
+        self._fragment = b""
+        self._tail_signature = b""
+        self._missing = True
+
+    def poll(self):
+        try:
+            stat = self.path.stat()
+        except (FileNotFoundError, PermissionError):
+            changed = not self._missing or self._identity is not None
+            self._missing = True
+            self._identity = None
+            self._offset = 0
+            self._fragment = b""
+            self._tail_signature = b""
+            return changed
+
+        identity = (stat.st_dev, stat.st_ino)
+        reset = identity != self._identity or stat.st_size < self._offset
+        if not reset and self._offset and self._tail_signature:
+            signature_start = max(0, self._offset - len(self._tail_signature))
+            try:
+                with self.path.open("rb") as signature_handle:
+                    signature_handle.seek(signature_start)
+                    current_signature = signature_handle.read(len(self._tail_signature))
+                reset = current_signature != self._tail_signature
+            except OSError:
+                reset = True
+        if reset:
+            self._identity = identity
+            self._offset = 0
+            self._fragment = b""
+        self._missing = False
+        with self.path.open("rb") as handle:
+            handle.seek(self._offset)
+            chunk = handle.read()
+            self._offset = handle.tell()
+            signature_start = max(0, self._offset - 64)
+            handle.seek(signature_start)
+            self._tail_signature = handle.read(self._offset - signature_start)
+        if not chunk and not reset:
+            return False
+        data = self._fragment + chunk
+        if data.endswith((b"\n", b"\r")):
+            complete, self._fragment = data, b""
+        else:
+            split = max(data.rfind(b"\n"), data.rfind(b"\r"))
+            if split < 0:
+                self._fragment = data
+                return reset
+            complete, self._fragment = data[: split + 1], data[split + 1 :]
+        decoded = complete.decode("utf-8", errors="replace").splitlines()
+        if not decoded:
+            return reset
+        if not self.follow:
+            self.scroll += len(decoded)
+        self.lines.extend(decoded)
+        self.scroll = min(self.scroll, max(0, len(self.lines) - 1))
+        return True
+
+    def visible(self, height):
+        if self._missing and not self.lines:
+            return ["Waiting for server.log"]
+        height = max(1, height)
+        end = max(0, len(self.lines) - self.scroll)
+        start = max(0, end - height)
+        return list(self.lines)[start:end]
+
+    def page(self, direction, page_size=10):
+        if direction < 0:
+            self.follow = False
+            self.scroll = min(max(0, len(self.lines) - 1), self.scroll + max(1, page_size))
+        else:
+            self.scroll = max(0, self.scroll - max(1, page_size))
+            if self.scroll == 0:
+                self.follow = True
+
+    def jump_end(self):
+        self.scroll = 0
+        self.follow = True
+
+    def toggle_follow(self):
+        self.follow = not self.follow
+        if self.follow:
+            self.scroll = 0
+
+
+@dataclass(frozen=True)
+class Rect:
+    y: int
+    x: int
+    h: int
+    w: int
+
+
+@dataclass
+class Layout:
+    mode: str
+    status: Rect = field(default_factory=lambda: Rect(0, 0, 0, 0))
+    log: Rect = field(default_factory=lambda: Rect(0, 0, 0, 0))
+    result: Rect = field(default_factory=lambda: Rect(0, 0, 0, 0))
+    input: Rect = field(default_factory=lambda: Rect(0, 0, 0, 0))
+    footer: Rect = field(default_factory=lambda: Rect(0, 0, 0, 0))
+
+    @classmethod
+    def compute(cls, rows, cols):
+        if rows < 24 or cols < 80:
+            return cls("small")
+        status = Rect(0, 0, 4, cols)
+        footer = Rect(rows - 2, 0, 2, cols)
+        input_rect = Rect(rows - 5, 0, 3, cols)
+        body_h = rows - 9
+        if cols >= 110:
+            side_w = cols // 3
+            return cls(
+                "wide",
+                status,
+                Rect(4, 0, body_h, cols - side_w),
+                Rect(4, cols - side_w, body_h, side_w),
+                input_rect,
+                footer,
+            )
+        result_h = min(6, max(4, body_h // 3))
+        return cls(
+            "compact",
+            status,
+            Rect(4, 0, body_h - result_h, cols),
+            Rect(4 + body_h - result_h, 0, result_h, cols),
+            input_rect,
+            footer,
+        )
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str
+    payload: str = None
+
+
+class LineEditor:
+    def __init__(self, history_limit=100):
+        self.text = ""
+        self.cursor = 0
+        self.history = deque(maxlen=history_limit)
+        self.history_index = None
+        self.draft = ""
+
+    def insert(self, value):
+        self.text = self.text[: self.cursor] + value + self.text[self.cursor :]
+        self.cursor += len(value)
+
+    def backspace(self):
+        if self.cursor:
+            self.text = self.text[: self.cursor - 1] + self.text[self.cursor :]
+            self.cursor -= 1
+
+    def delete(self):
+        if self.cursor < len(self.text):
+            self.text = self.text[: self.cursor] + self.text[self.cursor + 1 :]
+
+    def submit(self):
+        value = self.text.strip()
+        if value and (not self.history or self.history[-1] != value):
+            self.history.append(value)
+        self.text = ""
+        self.cursor = 0
+        self.history_index = None
+        self.draft = ""
+        return value
+
+    def move_history(self, direction):
+        if not self.history:
+            return
+        if direction < 0:
+            if self.history_index is None:
+                self.draft = self.text
+                self.history_index = len(self.history) - 1
+            else:
+                self.history_index = max(0, self.history_index - 1)
+            self.text = list(self.history)[self.history_index]
+        elif self.history_index is not None:
+            self.history_index += 1
+            if self.history_index >= len(self.history):
+                self.history_index = None
+                self.text = self.draft
+            else:
+                self.text = list(self.history)[self.history_index]
+        self.cursor = len(self.text)
+
+
+class DashboardModel:
+    def __init__(self):
+        self.editor = LineEditor()
+        self.confirm_action = None
+
+    def handle_key(self, key):
+        if self.confirm_action:
+            if key in ("y", "Y", "д", "Д"):
+                action = self.confirm_action
+                self.confirm_action = None
+                return [Action(action)]
+            if key in ("n", "N", "н", "Н", 27):
+                self.confirm_action = None
+            return []
+        if key == KEY_F2:
+            return [Action("start")]
+        if key == KEY_F3:
+            self.confirm_action = "stop"
+            return []
+        if key == KEY_F4:
+            self.confirm_action = "restart"
+            return []
+        if key == KEY_F5:
+            return [Action("refresh")]
+        if key == KEY_F6:
+            return [Action("follow")]
+        if key == KEY_F10:
+            return [Action("quit")]
+        if key == KEY_PPAGE:
+            return [Action("page", "up")]
+        if key == KEY_NPAGE:
+            return [Action("page", "down")]
+        if key == KEY_END and not self.editor.text:
+            return [Action("end")]
+        if key in ("\n", "\r", 10, 13, curses.KEY_ENTER):
+            value = self.editor.submit()
+            return [Action("rcon", value)] if value else []
+        if key in (27,):
+            self.editor.text = ""
+            self.editor.cursor = 0
+        elif key in (KEY_BACKSPACE, 8, 127, "\b", "\x7f"):
+            self.editor.backspace()
+        elif key == KEY_DC:
+            self.editor.delete()
+        elif key == KEY_LEFT:
+            self.editor.cursor = max(0, self.editor.cursor - 1)
+        elif key == KEY_RIGHT:
+            self.editor.cursor = min(len(self.editor.text), self.editor.cursor + 1)
+        elif key == KEY_HOME:
+            self.editor.cursor = 0
+        elif key == KEY_END:
+            self.editor.cursor = len(self.editor.text)
+        elif key == KEY_UP:
+            self.editor.move_history(-1)
+        elif key == KEY_DOWN:
+            self.editor.move_history(1)
+        elif isinstance(key, str) and key.isprintable():
+            self.editor.insert(key)
+        return []
+
+
+@dataclass
+class JobResult:
+    kind: str
+    ok: bool
+    output: object = ""
+    error: str = ""
+    payload: str = None
+
+
+class Worker:
+    MUTATIONS = {"start", "stop", "restart"}
+
+    def __init__(self, backend):
+        self.backend = backend
+        self._jobs = queue.Queue()
+        self._results = queue.Queue()
+        self._lock = threading.Lock()
+        self._mutating = False
+        self._pending = set()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="rust-tui-worker", daemon=True)
+        self._thread.start()
+
+    def submit(self, kind, payload=None):
+        with self._lock:
+            if self._closed:
+                return False
+            if kind in self.MUTATIONS:
+                if self._mutating:
+                    return False
+                self._mutating = True
+            elif kind == "snapshot" and kind in self._pending:
+                return False
+            self._pending.add(kind)
+        self._jobs.put((kind, payload))
+        return True
+
+    def _run(self):
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            kind, payload = job
+            try:
+                if kind == "snapshot":
+                    output = self.backend.collect_snapshot()
+                    result = JobResult(kind, True, output, payload=payload)
+                elif kind == "rcon":
+                    command_result = self.backend.rcon(payload)
+                    result = JobResult(
+                        kind,
+                        command_result.returncode == 0,
+                        command_result,
+                        command_result.stderr,
+                        payload,
+                    )
+                else:
+                    command_result = getattr(self.backend, kind)()
+                    diagnostic = command_result.stderr
+                    if kind in self.MUTATIONS and command_result.returncode != 0:
+                        journal_result = self.backend.journal()
+                        diagnostic = (journal_result.stdout or journal_result.stderr).strip()
+                    result = JobResult(
+                        kind,
+                        command_result.returncode == 0,
+                        command_result,
+                        diagnostic,
+                        payload,
+                    )
+            except Exception as error:
+                result = JobResult(kind, False, error=str(error), payload=payload)
+            finally:
+                with self._lock:
+                    self._pending.discard(kind)
+                    if kind in self.MUTATIONS:
+                        self._mutating = False
+            self._results.put(result)
+
+    def drain(self):
+        results = []
+        while True:
+            try:
+                results.append(self._results.get_nowait())
+            except queue.Empty:
+                return results
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._jobs.put(None)
+        self._thread.join(timeout=0.5)
+
+
+def _cell_width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def fit_text(text, width):
+    result = []
+    used = 0
+    for char in str(text).replace("\t", "    "):
+        cells = _cell_width(char)
+        if used + cells > width:
+            break
+        result.append(char)
+        used += cells
+    return "".join(result) + " " * max(0, width - used)
+
+
+def state_role(state):
+    if state == "active":
+        return "good"
+    if state in ("activating", "deactivating", "reloading"):
+        return "warn"
+    if state == "failed":
+        return "bad"
+    return "muted"
+
+
+def log_role(line):
+    lowered = line.lower()
+    if any(word in lowered for word in ("error", "exception", "failed", "fatal")):
+        return "bad"
+    if any(word in lowered for word in ("warn", "invalid", "retry")):
+        return "warn"
+    return "normal"
+
+
+def _redact(text):
+    text = re.sub(
+        r"(?i)(rcon(?:\.|_)?password\s*[=:]\s*)([^\s]+)",
+        r"\1[redacted]",
+        text,
+    )
+    text = re.sub(r"(?i)(password\s*[=:]\s*)([^\s]+)", r"\1[redacted]", text)
+    return text
+
+
+def format_failure(action, result, journal=""):
+    parts = [f"{action} failed (exit {result.returncode})"]
+    if result.stderr.strip():
+        parts.append(result.stderr.strip())
+    if result.stdout.strip():
+        parts.append(result.stdout.strip())
+    if journal.strip():
+        parts.append("journal:\n" + journal.strip())
+    return _redact("\n".join(parts))
+
+
+def check_dependencies(which=shutil.which, exists=lambda path: Path(path).exists()):
+    checks = []
+    ok = True
+    for command in ("systemctl", "journalctl", "ss", "ip", "wg", "ptyxis"):
+        present = which(command) is not None
+        checks.append(f"{command}: {'OK' if present else 'MISSING'}")
+        ok = ok and present
+    for label, path in (("rust-rcon", RCON), ("service unit", UNIT_FILE), ("log directory", LOG_FILE.parent)):
+        present = exists(path)
+        checks.append(f"{label}: {'OK' if present else 'MISSING'} ({path})")
+        ok = ok and present
+    return "\n".join(checks), ok
+
+
+class Palette:
+    def __init__(self):
+        self.attrs = {name: 0 for name in ("normal", "title", "good", "warn", "bad", "muted", "accent")}
+
+    def setup(self):
+        if not curses.has_colors():
+            self.attrs["title"] = curses.A_BOLD
+            self.attrs["accent"] = curses.A_BOLD
+            return
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            pass
+        colors = {
+            "title": (curses.COLOR_CYAN, -1),
+            "good": (curses.COLOR_GREEN, -1),
+            "warn": (curses.COLOR_YELLOW, -1),
+            "bad": (curses.COLOR_RED, -1),
+            "muted": (curses.COLOR_WHITE, -1),
+            "accent": (curses.COLOR_MAGENTA, -1),
+        }
+        for index, (name, pair) in enumerate(colors.items(), 1):
+            try:
+                curses.init_pair(index, *pair)
+                self.attrs[name] = curses.color_pair(index)
+            except curses.error:
+                self.attrs[name] = 0
+        self.attrs["title"] |= curses.A_BOLD
+        self.attrs["accent"] |= curses.A_BOLD
+
+
+def _safe_add(window, y, x, text, attr=0, width=None):
+    rows, cols = window.getmaxyx()
+    if y < 0 or y >= rows or x < 0 or x >= cols:
+        return
+    available = max(0, cols - x - (1 if y == rows - 1 else 0))
+    if width is not None:
+        available = min(available, width)
+    try:
+        window.addstr(y, x, fit_text(text, available), attr)
+    except curses.error:
+        pass
+
+
+def _box(window, rect, title, attr):
+    if rect.h < 2 or rect.w < 2:
+        return
+    try:
+        window.addch(rect.y, rect.x, curses.ACS_ULCORNER, attr)
+        window.hline(rect.y, rect.x + 1, curses.ACS_HLINE, rect.w - 2, attr)
+        window.addch(rect.y, rect.x + rect.w - 1, curses.ACS_URCORNER, attr)
+        window.vline(rect.y + 1, rect.x, curses.ACS_VLINE, rect.h - 2, attr)
+        window.vline(rect.y + 1, rect.x + rect.w - 1, curses.ACS_VLINE, rect.h - 2, attr)
+        window.addch(rect.y + rect.h - 1, rect.x, curses.ACS_LLCORNER, attr)
+        window.hline(rect.y + rect.h - 1, rect.x + 1, curses.ACS_HLINE, rect.w - 2, attr)
+        window.addch(rect.y + rect.h - 1, rect.x + rect.w - 1, curses.ACS_LRCORNER, attr)
+        _safe_add(window, rect.y, rect.x + 2, f" {title} ", attr, rect.w - 4)
+    except curses.error:
+        pass
+
+
+class RustServerTui:
+    def __init__(self, backend=None, log_path=LOG_FILE):
+        self.backend = backend or ServerBackend()
+        self.worker = Worker(self.backend)
+        self.log = LogFollower(log_path)
+        self.model = DashboardModel()
+        self.snapshot = ServerSnapshot()
+        self.message = "Dashboard opened; server state was not changed."
+        self.result = "No RCON command sent yet."
+        self.running = True
+        self.last_snapshot = 0.0
+        self.dirty = True
+        self.palette = Palette()
+
+    def _apply_result(self, result):
+        if result.kind == "snapshot" and result.ok:
+            self.snapshot = result.output
+            self.dirty = True
+            return
+        if result.ok:
+            command_result = result.output
+            output = (command_result.stdout or command_result.stderr).strip()
+            self.result = _redact(output or f"{result.kind}: OK")
+            self.message = f"{result.kind}: OK"
+            if result.kind in Worker.MUTATIONS:
+                self.worker.submit("snapshot")
+        else:
+            if isinstance(result.output, CommandResult):
+                self.result = format_failure(result.kind, result.output, result.error)
+            else:
+                self.result = _redact(result.error or f"{result.kind}: failed")
+            self.message = f"{result.kind}: failed"
+        self.dirty = True
+
+    def _perform(self, action, log_height):
+        if action.kind == "quit":
+            self.running = False
+        elif action.kind in Worker.MUTATIONS:
+            if not self.worker.submit(action.kind):
+                self.message = "Another service action is already running."
+            else:
+                self.message = f"{action.kind} requested…"
+            self.dirty = True
+        elif action.kind == "rcon":
+            if self.snapshot.rcon_state != "ready":
+                self.message = "RCON is not ready."
+            elif not self.worker.submit("rcon", action.payload):
+                self.message = "RCON worker is busy."
+            else:
+                self.message = f"rcon> {action.payload}"
+            self.dirty = True
+        elif action.kind == "refresh":
+            self.worker.submit("snapshot")
+            self.message = "Status refresh requested."
+            self.dirty = True
+        elif action.kind == "follow":
+            self.log.toggle_follow()
+            self.dirty = True
+        elif action.kind == "page":
+            self.log.page(-1 if action.payload == "up" else 1, max(1, log_height - 2))
+            self.dirty = True
+        elif action.kind == "end":
+            self.log.jump_end()
+            self.dirty = True
+
+    def _draw_small(self, screen, rows, cols):
+        screen.erase()
+        messages = ["Rust Server Control", "Terminal is too small", f"current {cols}x{rows} · required 80x24", "F10 quit"]
+        for index, line in enumerate(messages):
+            _safe_add(screen, max(0, rows // 2 - 2 + index), max(0, (cols - len(line)) // 2), line, self.palette.attrs["title"] if index == 0 else 0)
+        screen.refresh()
+
+    def _draw(self, screen, layout):
+        screen.erase()
+        p = self.palette.attrs
+        _box(screen, layout.status, "rust server", p["title"])
+        state = self.snapshot.active_state
+        cpu = "—" if self.snapshot.cpu_percent is None else f"{self.snapshot.cpu_percent:.1f}%"
+        status1 = (
+            f"state {state}/{self.snapshot.sub_state}  pid {self.snapshot.main_pid or '—'}  "
+            f"uptime {self.snapshot.uptime}  CPU {cpu}  RAM {self.snapshot.memory}  "
+            f"tasks {self.snapshot.tasks}"
+        )
+        status2 = (
+            f"players {self.snapshot.players}  map {self.snapshot.map_name}  "
+            f"game: {'UP' if self.snapshot.listener else 'DOWN'}  "
+            f"wg: {self.snapshot.wireguard_state} {self.snapshot.wireguard_handshake} "
+            f"↓{self.snapshot.wireguard_rx} ↑{self.snapshot.wireguard_tx}  "
+            f"RCON: {self.snapshot.rcon_state}"
+        )
+        _safe_add(screen, 1, 2, status1, p[state_role(state)], layout.status.w - 4)
+        _safe_add(screen, 2, 2, status2, p["normal"], layout.status.w - 4)
+
+        title = "server.log · follow" if self.log.follow else f"server.log · paused -{self.log.scroll}"
+        _box(screen, layout.log, title, p["title"])
+        visible = self.log.visible(max(1, layout.log.h - 2))
+        for row, line in enumerate(visible[-max(1, layout.log.h - 2) :], layout.log.y + 1):
+            _safe_add(screen, row, layout.log.x + 1, line, p[log_role(line)], layout.log.w - 2)
+
+        _box(screen, layout.result, "control / last RCON result", p["title"])
+        result_lines = [self.message] + self.result.splitlines()
+        for row, line in enumerate(result_lines[: max(0, layout.result.h - 2)], layout.result.y + 1):
+            _safe_add(screen, row, layout.result.x + 1, line, p["bad"] if "failed" in line.lower() else p["normal"], layout.result.w - 2)
+
+        prompt_title = "confirm" if self.model.confirm_action else "RCON command"
+        _box(screen, layout.input, prompt_title, p["accent"])
+        if self.model.confirm_action:
+            prompt = f"{self.model.confirm_action.upper()} server? [y/N]"
+        else:
+            prompt = "rcon> " + self.model.editor.text
+        _safe_add(screen, layout.input.y + 1, 2, prompt, p["normal"], layout.input.w - 4)
+
+        footer = "F2 start  F3 stop  F4 restart  F5 refresh  F6 follow  PgUp/PgDn scroll  F10 quit"
+        _safe_add(screen, layout.footer.y, 1, footer, p["muted"], layout.footer.w - 2)
+        _safe_add(screen, layout.footer.y + 1, 1, "Enter sends RCON · ↑/↓ history · End newest log", p["muted"], layout.footer.w - 2)
+
+        if not self.model.confirm_action:
+            cursor_x = min(layout.input.w - 2, 7 + self.model.editor.cursor)
+            try:
+                screen.move(layout.input.y + 1, cursor_x)
+                curses.curs_set(1)
+            except curses.error:
+                pass
+        else:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+        screen.refresh()
+
+    def run(self, screen):
+        screen.keypad(True)
+        screen.timeout(100)
+        curses.noecho()
+        curses.cbreak()
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        self.palette.setup()
+        self.log.poll()
+        self.worker.submit("snapshot")
+        try:
+            while self.running:
+                rows, cols = screen.getmaxyx()
+                layout = Layout.compute(rows, cols)
+                if self.log.poll():
+                    self.dirty = True
+                for result in self.worker.drain():
+                    self._apply_result(result)
+                now = time.monotonic()
+                if now - self.last_snapshot >= 1.0:
+                    if self.worker.submit("snapshot"):
+                        self.last_snapshot = now
+                try:
+                    key = screen.get_wch()
+                except curses.error:
+                    key = None
+                if key is not None:
+                    for action in self.model.handle_key(key):
+                        self._perform(action, layout.log.h)
+                    self.dirty = True
+                if self.dirty:
+                    if layout.mode == "small":
+                        self._draw_small(screen, rows, cols)
+                    else:
+                        self._draw(screen, layout)
+                    self.dirty = False
+        finally:
+            self.worker.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="check dependencies without opening curses")
+    args = parser.parse_args(argv)
+    if args.check:
+        report, ok = check_dependencies()
+        print(report)
+        return 0 if ok else 1
+    curses.wrapper(RustServerTui().run)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+    except Exception as error:
+        print(f"rust-server-tui: {error}", file=sys.stderr)
+        raise SystemExit(1)

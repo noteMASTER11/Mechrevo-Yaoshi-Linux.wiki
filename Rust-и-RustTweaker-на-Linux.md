@@ -1040,38 +1040,82 @@ rust-rcon rb.config list
 другие серверные команды. Пароль не передаётся в аргументах процесса и не
 попадает в shell history: клиент читает защищённый файл сам.
 
-Ярлык `~/Desktop/Rust Server Console.desktop` запускает
-`~/.local/bin/rust-server-console`: команда `systemctl --user restart` стартует
-остановленный сервер или перезапускает работающий, скрипт ждёт готовности RCON и
-оставляет интерактивный prompt. `exit` закрывает терминал, не останавливая
-сервер; локальные команды `:status`, `:restart` и `:stop` управляют службой.
+#### Единый терминальный dashboard
 
-Проверенная версия ярлыка одновременно открывает второе окно Ptyxis с последними
-150 строками `server.log` и продолжает следить за файлом через `tail -F`. В нём
-видны загрузка Carbon, компиляция плагинов, подключения, события и ошибки, пока
-первое окно остаётся интерактивной RCON-консолью. `flock` не позволяет случайно
-открыть несколько одинаковых log-viewer окон.
+Проверенный 17 сентября 2026 года вариант заменяет два окна единым
+pseudo-TUI в стиле btop. Готовый Python/curses-скрипт:
+[rust-server-tui](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-tui).
+Он не требует сторонних Python-пакетов и показывает в одном окне:
 
-Готовые скрипты:
-
-- [rust-server-console](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-console);
-- [rust-server-log](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-log).
+- состояние systemd, PID, uptime, игровой listener и готовность RCON;
+- CPU, текущую RAM и число задач всей cgroup Rust/Carbon;
+- карту, игроков и результат последней RCON-команды;
+- состояние `wg-rust`, возраст handshake и счётчики RX/TX;
+- живой `server.log` с корректной обработкой truncate и замены файла.
 
 Установка:
 
 ```bash
-for name in rust-server-console rust-server-log; do
-  curl -fL \
-    "https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/$name" \
-    -o "$name"
-  install -Dm755 "$name" "$HOME/.local/bin/$name"
-done
+curl -fL \
+  https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-tui \
+  -o rust-server-tui
+less rust-server-tui
+install -Dm755 rust-server-tui "$HOME/.local/bin/rust-server-tui"
 ```
 
-Закрытие окна событий или RCON не останавливает сервер. Ярлык намеренно делает
-restart при каждом запуске: это удобно после обновления плагинов и однозначно
-подхватывает новые конфиги. Если нужен только RCON без рестарта, запускайте
-`rust-rcon <команда>` напрямую.
+WireGuard запрещает непривилегированному процессу читать handshake. Не давайте
+dashboard доступ к `wg show ... dump`: первая строка dump содержит приватный
+ключ интерфейса. Достаточно разрешить только две read-only команды. Создайте
+`/etc/sudoers.d/rust-server-tui-wireguard` через `visudo` и замените имя:
+
+```sudoers
+ИМЯ_ПОЛЬЗОВАТЕЛЯ ALL=(root) NOPASSWD: /usr/bin/wg show wg-rust latest-handshakes, /usr/bin/wg show wg-rust transfer
+```
+
+Проверьте файл командой `sudo visudo -cf
+/etc/sudoers.d/rust-server-tui-wireguard`. Это правило не разрешает читать
+конфигурацию, приватный ключ или менять интерфейс.
+
+Ярлык должен вызывать Ptyxis напрямую, а не использовать `Terminal=true` и не
+запускать второе вложенное окно:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Rust Server Console
+Comment=Control Rust, Carbon, RCON, logs and resource usage in one terminal dashboard
+Exec=ptyxis --new-window --title=Rust Server Control -- /home/ИМЯ_ПОЛЬЗОВАТЕЛЯ/.local/bin/rust-server-tui
+Icon=/home/ИМЯ_ПОЛЬЗОВАТЕЛЯ/.local/share/Steam/appcache/librarycache/252490/logo.png
+Terminal=false
+Categories=Game;System;
+StartupNotify=true
+```
+
+Старый запускатель синхронно создавал вложенный Ptyxis до вызова `systemctl`.
+Если до этого не было процесса Ptyxis, первый terminal client не возвращался,
+скрипт не доходил до запуска сервера, а ярлык выглядел полностью нерабочим.
+Прямой desktop `Exec` устраняет эту зависимость.
+
+Клавиши dashboard:
+
+- `F2` — старт; `F3` — остановка с подтверждением; `F4` — рестарт с
+  подтверждением;
+- `F5` — обновить состояние; `F6` — включить или приостановить auto-follow;
+- `Page Up` / `Page Down` — листать лог; `End` на пустой строке — вернуться к
+  свежим строкам;
+- `Enter` — отправить введённую команду в RCON; `↑` / `↓` — история команд;
+- `F10` — закрыть dashboard, не меняя состояние сервера.
+
+Открытие ярлыка больше не стартует и не перезапускает сервер автоматически.
+Это позволяет сначала увидеть состояние, а затем явно нажать `F2` или `F4`.
+Закрытие окна также не останавливает сервер.
+
+Старые
+[rust-server-console](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-console)
+и
+[rust-server-log](https://raw.githubusercontent.com/wiki/noteMASTER11/Mechrevo-Yaoshi-Linux/assets/rust-server-log)
+можно оставить как аварийные CLI-инструменты. Для разовой команды без TUI
+используйте `rust-rcon <команда>` напрямую.
 
 Чтобы каталог сервера был рядом с другими закладками GNOME Files, добавьте
 строку сразу после нужной записи в `~/.config/gtk-3.0/bookmarks`:
