@@ -1091,6 +1091,19 @@ Categories=Game;System;
 StartupNotify=true
 ```
 
+Файл на `~/Desktop` сам по себе не регистрирует приложение в меню GNOME.
+Сохраните одинаковую запись также в XDG-каталоге приложений и обновите базу:
+
+```bash
+install -Dm755 'Rust Server Console.desktop' \
+  "$HOME/.local/share/applications/rust-server-console.desktop"
+update-desktop-database "$HOME/.local/share/applications"
+```
+
+Проверочный `gtk4-launch rust-server-console` должен открыть dashboard. Если в
+`~/.local/share/applications` осталась более старая запись с тем же именем, она
+имеет приоритет для меню GNOME, даже когда файл на рабочем столе уже обновлён.
+
 Старый запускатель синхронно создавал вложенный Ptyxis до вызова `systemctl`.
 Если до этого не было процесса Ptyxis, первый terminal client не возвращался,
 скрипт не доходил до запуска сервера, а ярлык выглядел полностью нерабочим.
