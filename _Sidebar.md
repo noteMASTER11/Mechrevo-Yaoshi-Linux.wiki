@@ -29,3 +29,14 @@
 - [[Источники и доказательства]]
 
 [Исходники и патчи](https://github.com/noteMASTER11/Mechrevo-Yaoshi-Linux)
+
+**Исследование нижнего LightBar**
+
+- [[LightBar исследование]]
+- [[LightBar хронология]]
+- [[LightBar Linux EC и WMI]]
+- [[LightBar BIOS EC и NVRAM]]
+- [[LightBar Windows Control Center и USB]]
+- [[LightBar SREP и меню BIOS]]
+- [[LightBar UEFI логи и USB топология]]
+- [[LightBar скрипты и воспроизведение]]
